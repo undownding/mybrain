@@ -5,7 +5,9 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   CircleDot,
   Clock3,
   Columns3,
@@ -91,6 +93,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
     return () => d.close()
   }, [overview])
   const [expanded, expand] = useState(false)
+  const [heroExpanded, setHeroExpanded] = useState(true)
   const now = new Date(data.now)
   const timezone = data.settings.timezone
   const hours = Number(
@@ -154,7 +157,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
           : '当前没有待办。想起什么，随时和我说。'
   return (
     <div className="today">
-      <section className="hero">
+      <section className={heroExpanded ? 'hero' : 'hero heroCollapsed'}>
         <svg className="view" viewBox="0 0 720 200" preserveAspectRatio="none" aria-hidden="true">
           <circle cx="530" cy="118" r="105" fill="#ffffff" opacity=".32" />
           <ellipse
@@ -192,6 +195,15 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
         <Companion
           mood={mood !== 'idle' ? mood : ongoing ? 'working' : needs.length ? 'concerned' : 'idle'}
         />
+        <button
+          type="button"
+          className="heroToggle"
+          aria-label={heroExpanded ? '收起白龙简报' : '展开白龙简报'}
+          aria-expanded={heroExpanded}
+          onClick={() => setHeroExpanded((value) => !value)}
+        >
+          {heroExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+        </button>
       </section>
       <TodayChat />
       {overview && (

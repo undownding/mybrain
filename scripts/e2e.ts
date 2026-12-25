@@ -124,6 +124,54 @@ async function todayLayout(page: Page, phone: boolean) {
   assert.equal(await overview.getAttribute('aria-expanded'), 'false')
 }
 
+async function heroToggle(page: Page, phone: boolean) {
+  const hero = page.locator('.today .hero')
+  await hero.waitFor()
+  const toggle = hero.locator('.heroToggle')
+  if (!phone) {
+    assert.ok(await toggle.isHidden())
+    return
+  }
+  const original = page.viewportSize()!
+  for (const viewport of [{ width: 320, height: 568 }, original]) {
+    await page.setViewportSize(viewport)
+    const full = await hero.boundingBox()
+    const button = await toggle.boundingBox()
+    const pet = await hero.locator('.pet').boundingBox()
+    assert.ok(full && button && pet && button.width >= 44 && button.height >= 44)
+    assert.ok(full.x + full.width - button.x - button.width <= 8)
+    assert.ok(full.y + full.height - button.y - button.height <= 8)
+    assert.ok(pet.x + pet.width <= button.x || pet.y + pet.height <= button.y + 1)
+    const content = await hero.locator('.heroText').innerText()
+    for (let i = 0; i < 2; i++) {
+      await hero.getByRole('button', { name: '收起白龙简报', expanded: true }).tap()
+      const compact = await hero.boundingBox()
+      const avatar = await hero.locator('.pet').boundingBox()
+      const text = await hero.locator('.heroText').boundingBox()
+      const expand = hero.getByRole('button', { name: '展开白龙简报', expanded: false })
+      const target = await expand.boundingBox()
+      assert.ok(compact && avatar && text && target && compact.height < full.height * 0.6)
+      assert.ok(avatar.width < pet.width && Math.abs(avatar.width - avatar.height) < 1)
+      assert.ok(text.x + text.width <= avatar.x && avatar.x + avatar.width <= target.x)
+      assert.ok(await hero.locator('.eyebrow').isHidden())
+      for (const selector of ['h1', 'p']) {
+        const singleLine = await hero.locator(selector).evaluate((line) => {
+          const style = getComputedStyle(line)
+          return (
+            Math.abs(line.clientHeight - parseFloat(style.lineHeight)) < 1 &&
+            style.overflow === 'hidden' &&
+            style.textOverflow === 'ellipsis'
+          )
+        })
+        assert.ok(singleLine)
+      }
+      await expand.tap()
+      assert.equal((await hero.boundingBox())?.height, full.height)
+      assert.equal(await hero.locator('.heroText').innerText(), content)
+    }
+  }
+}
+
 async function companion(page: Page, mobile: boolean) {
   const pet = page.locator('.today .hero .pet')
   await pet.waitFor()
@@ -332,6 +380,7 @@ async function exercise(browser: Browser, phone: boolean) {
   try {
     await connect(page)
     await checkAppearance(page, phone)
+    await heroToggle(page, phone)
     await companion(page, phone)
     await fits(page, '今日')
     await todayLayout(page, phone)

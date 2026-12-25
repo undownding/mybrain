@@ -73,6 +73,9 @@
 .today .hero .view {
   width: 76%;
 }
+.heroToggle {
+  display: none;
+}
 .today-chat {
   flex: 1;
   min-height: 0;
@@ -570,10 +573,55 @@
     bottom: 0;
     right: 50%;
     transform: translateX(50%);
-    height: 64%;
+    height: min(64%, 100vw - 2 * var(--gutter) - 96px);
     max-height: calc(100% - 102px);
     width: auto;
-    max-width: 75%;
+  }
+  .todayMain .heroToggle {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--card) 75%, transparent);
+    color: var(--hero-ink);
+  }
+  .todayMain .hero.heroCollapsed {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 68px;
+    gap: 6px;
+    height: 76px;
+    padding: 0 52px 0 14px;
+    align-items: center;
+    text-align: left;
+  }
+  .todayMain .heroCollapsed .eyebrow,
+  .todayMain .heroCollapsed .stars {
+    display: none;
+  }
+  .todayMain .hero.heroCollapsed .pet {
+    position: relative;
+    inset: auto;
+    transform: none;
+    width: 100%;
+    height: auto;
+    max-height: none;
+  }
+  .todayMain .hero.heroCollapsed h1,
+  .todayMain .hero.heroCollapsed p {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 15px;
+  }
+  .todayMain .hero.heroCollapsed p {
+    margin: 2px 0 0;
+    max-width: none;
+    font-size: 12px;
   }
   .todayMain .hero .eyebrow {
     justify-content: center;
@@ -667,12 +715,13 @@
     align-items: flex-start;
   }
   .todayMain .hero .pet {
-    right: 19%;
-    top: 50%;
+    right: 19.5%;
+    top: calc(50% - 24px);
+    bottom: auto;
     height: auto;
-    width: 39%;
+    width: min(39%, 29dvh - 48px);
     transform: translate(50%, -50%);
-    max-height: 100%;
+    max-height: none;
   }
   .todayMain .hero .eyebrow {
     justify-content: flex-start;
