@@ -1,0 +1,21 @@
+[Unit]
+Description=MyBrain PM2 supervisor
+ConditionPathExists=%h/.local/opt/mybrain/ecosystem.yaml
+ConditionPathExists=%h/.local/opt/mybrain/dist/index.html
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/opt/mybrain
+EnvironmentFile=%h/.config/mybrain/service.env
+Environment=PM2_HOME=%h/.local/state/mybrain/pm2
+UnsetEnvironment=OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL ACCESS_TOKEN PRINT_PAIR
+ExecStart=/usr/bin/env pm2-runtime start ecosystem.yaml
+UMask=0077
+NoNewPrivileges=yes
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=75
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,722 @@
+.todayMain {
+  --reading: 800px;
+  --gutter: clamp(24px, 4vw, 60px);
+  height: var(--screen-height, 100dvh);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: white;
+  overflow: hidden;
+}
+.todayMain header {
+  flex: none;
+  border: none;
+  padding: 0 var(--gutter);
+}
+.todayMain .crumb b {
+  font-size: 16px;
+  font-weight: 650;
+}
+.todayMain .openOverview {
+  border-color: #dbe4f6;
+  color: #3257af;
+  background: #f6f9ff;
+}
+.todayMain .content {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  width: 100%;
+  max-width: none;
+}
+.today {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.today .hero {
+  margin: 4px auto 0;
+  width: min(calc(100% - 2 * var(--gutter)), 1080px);
+  border: 0;
+  border-radius: 23px;
+  padding: 0 36% 0 clamp(28px, 4.2vw, 68px);
+  height: clamp(155px, 23dvh, 232px);
+  min-height: 0;
+  flex: none;
+  background:
+    radial-gradient(ellipse at 76% 100%, #fff9, transparent 48%),
+    linear-gradient(115deg, #eef5ff 0%, #deebff 46%, #dcdeff 76%, #eee6ff);
+}
+.today .hero .eyebrow {
+  font-size: 13px;
+  font-weight: 550;
+  color: #546da1;
+  gap: 8px;
+}
+.today .hero h1 {
+  font-size: clamp(23px, 2.05vw, 32px);
+  font-weight: 650;
+  letter-spacing: -0.7px;
+}
+.today .hero p {
+  line-height: 1.7;
+  color: #526488;
+  margin: 10px 0 0;
+}
+.today .hero .pet {
+  height: 99%;
+  width: auto;
+  aspect-ratio: 1;
+  right: 19%;
+  transform: translate(50%, -50%);
+}
+.today .hero .view {
+  width: 76%;
+}
+.today-chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  --turn-width: min(calc(100% - 2 * var(--gutter)), var(--reading));
+}
+.today-chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #dce1eb transparent;
+}
+.today-chat-log .turns {
+  width: var(--turn-width);
+  margin: 0 auto;
+  padding: 32px 2px 20px;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.today-chat-log .bubble {
+  font-size: 15px;
+  line-height: 1.8;
+  margin-bottom: 24px;
+  flex: none;
+}
+.today-chat-log .bubble.user {
+  padding: 10px 18px;
+  border-radius: 20px 20px 5px 20px;
+  color: #243a64;
+  background: #edf3ff;
+  max-width: 82%;
+}
+.today-chat-log .bubble.assistant {
+  background: none;
+  color: #1d283c;
+  width: 100%;
+  max-width: 100%;
+  padding: 0 2px;
+  white-space: normal;
+}
+.today-chat-log .bubble:last-child {
+  margin-bottom: 0;
+}
+.today-chat-log .older {
+  margin: 0 auto 22px;
+  font-size: 12px;
+}
+.today-chat-log .today-chat-empty {
+  margin: auto;
+  text-align: center;
+  padding: 12px 0 24px;
+}
+.today-chat-empty h2 {
+  justify-content: center;
+  font-size: 24px;
+  letter-spacing: -0.5px;
+  font-weight: 600;
+}
+.starterActions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+.starterActions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 9px 15px;
+  font-size: 13px;
+  color: #475672;
+  background: white;
+}
+.starterActions button:hover {
+  border-color: #b7cbff;
+  color: #284ec2;
+  background: #f7f9ff;
+}
+.starterActions button svg {
+  width: 16px;
+  height: 16px;
+  color: #5172dc;
+}
+.starterActions button:nth-child(2) svg {
+  color: #1d9c88;
+}
+.starterActions button:nth-child(3) svg {
+  color: #9161d6;
+}
+.today-chat-boundary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 4px 0 24px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.today-chat-boundary::before,
+.today-chat-boundary::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.todayComposer {
+  margin: 8px auto 0;
+  position: relative;
+  flex: none;
+  width: var(--turn-width);
+  padding-bottom: max(15px, env(safe-area-inset-bottom));
+}
+.today-chat-compose {
+  border-radius: 23px;
+  border: 1px solid #d8dfed;
+  background: white;
+  padding: 15px 14px 12px 19px;
+  box-shadow:
+    0 5px 23px #22345f0e,
+    0 1px 5px #20325a09;
+  transition: border-color 0.17s;
+}
+.today-chat-compose:focus-within {
+  outline: none;
+  border-color: #a8bcf4;
+  box-shadow:
+    0 4px 24px #3150cb12,
+    0 0 0 3px #496dd009;
+}
+.today-chat-compose textarea {
+  display: block;
+  width: 100%;
+  resize: none;
+  min-height: 35px;
+  max-height: min(160px, 18dvh);
+  field-sizing: content;
+  line-height: 1.6;
+  font-size: 16px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  padding: 0 2px;
+}
+.today-chat-compose textarea::placeholder {
+  color: #909bb0;
+}
+.composerActions {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+  margin-top: 5px;
+}
+.modelName {
+  display: flex;
+  align-items: center;
+  color: #63728b;
+  font-size: 12px;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.modelName .dot {
+  background: #6385f0;
+  width: 6px;
+  height: 6px;
+}
+.composerActions .textBtn.reset {
+  font-size: 12px;
+  margin-left: auto;
+  gap: 5px;
+  white-space: nowrap;
+  min-height: 30px;
+}
+.composerActions .send {
+  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+}
+.composerActions .send:disabled {
+  opacity: 1;
+  background: #e9eef7;
+  color: #899ab6;
+  box-shadow: none;
+}
+.today-chat-hint {
+  font-size: 12px;
+  color: #808da4;
+  margin: 11px 0 0;
+  text-align: center;
+}
+.today-chat-hint code {
+  font-size: 12px;
+}
+.goLatest {
+  position: absolute;
+  top: -51px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fffe;
+  box-shadow: 0 1px 7px #1111;
+}
+.today-chat-project,
+.today-chat-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+  font-size: 13px;
+  margin: 12px 0;
+}
+.today-chat-project .chatAction {
+  margin: 0;
+}
+.today-chat-project select {
+  background: white;
+  padding: 5px 10px;
+  border-radius: 7px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+}
+.chatSteps {
+  color: #78869d;
+  font-size: 13px;
+  line-height: 1.65;
+  margin: 0 0 10px;
+  white-space: normal;
+}
+.chatSteps summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  list-style: none;
+}
+.chatSteps summary::-webkit-details-marker,
+.sideGroup summary::-webkit-details-marker {
+  display: none;
+}
+.chatSteps summary:hover {
+  color: var(--ink);
+}
+.chatSteps .stepsArrow,
+.sideGroup summary svg {
+  transition: transform 0.18s;
+}
+.chatSteps[open] .stepsArrow,
+.sideGroup[open] summary svg {
+  transform: rotate(90deg);
+}
+.chatSteps.active summary > span {
+  color: transparent;
+  background: linear-gradient(110deg, #647493 25%, #bfcff7 40%, #3258ce 56%, #647493 75%);
+  background-size: 270% 100%;
+  background-clip: text;
+  animation: chatGlint 1.7s linear infinite;
+}
+@keyframes chatGlint {
+  from {
+    background-position: 150% center;
+  }
+  to {
+    background-position: -50% center;
+  }
+}
+.chatSteps.active summary > svg:first-child {
+  color: var(--blue);
+}
+.chatSteps.failed summary {
+  color: #995239;
+}
+.chatSteps ol {
+  margin: 9px 0 13px 6px;
+  padding: 2px 0 2px 18px;
+  border-left: 1px solid #dce4f2;
+}
+.chatSteps li {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin: 6px 0;
+}
+.chatSteps li > svg {
+  align-self: flex-start;
+  margin-top: 3px;
+}
+.chatSteps li > div {
+  flex: 1;
+  min-width: 0;
+}
+.chatSteps li b {
+  font-weight: 500;
+  color: #415371;
+}
+.chatSteps li code {
+  font-size: 11px;
+  background: #f3f6fc;
+  padding: 3px 5px;
+  border-radius: 5px;
+  margin-left: 6px;
+}
+.chatSteps li p {
+  margin: 2px 0;
+  font-size: 12px;
+}
+.stepSpin {
+  animation: stepSpin 1.2s linear infinite;
+}
+@keyframes stepSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.chatMarkdown {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.chatMarkdown p {
+  white-space: pre-line;
+}
+.chatMarkdown > * + * {
+  margin-top: 0.9em;
+}
+.chatMarkdown :is(ul, ol) {
+  padding-inline-start: 1.65em;
+  list-style: revert;
+}
+.chatMarkdown li + li {
+  margin-top: 0.28em;
+}
+.chatMarkdown :is(h1, h2, h3, h4) {
+  display: block;
+  font-size: 1.1em;
+  line-height: 1.45;
+  font-weight: 650;
+}
+.chatMarkdown a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.chatMarkdown code {
+  font-size: 0.9em;
+  background: #f1f4f9;
+  border-radius: 5px;
+  padding: 0.16em 0.32em;
+}
+.chatMarkdown pre,
+.tableScroll {
+  overflow-x: auto;
+}
+.chatMarkdown pre {
+  padding: 14px 16px;
+  background: #f5f7fb;
+  border-radius: 12px;
+  line-height: 1.6;
+}
+.chatMarkdown pre code {
+  background: none;
+  padding: 0;
+}
+.chatMarkdown blockquote {
+  color: #65708b;
+  border-left: 3px solid #cdd7eb;
+  padding-left: 1em;
+}
+.chatMarkdown :is(td, th) {
+  padding: 6px 10px;
+  text-align: left;
+  border: 1px solid #dfe4ed;
+  min-width: 72px;
+}
+.chatMarkdown th {
+  background: #f6f8fc;
+}
+.shell aside .sideGroup summary {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px;
+  color: #636f85;
+  font-size: 13px;
+  list-style: none;
+}
+.sideGroup summary span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sideGroup summary small {
+  margin-left: auto;
+  color: #9ca6b8;
+}
+.shell aside .sideGroup a {
+  padding-left: 26px;
+}
+.today .overviewPanel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(425px, 95vw);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: white;
+  box-shadow: -18px 0 48px #11224d15;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.today .overviewPanel[open] {
+  animation: revealOverview 0.2s ease-out;
+}
+@keyframes revealOverview {
+  from {
+    transform: translateX(50px);
+    opacity: 0.5;
+  }
+}
+.today .overviewPanel::backdrop {
+  background: #15254730;
+}
+.overviewBody {
+  padding: 0 24px max(22px, env(safe-area-inset-bottom));
+  min-height: 100%;
+}
+.overviewBody .overviewTitle {
+  height: 66px;
+  margin: 0;
+  position: sticky;
+  top: 0;
+  background: white;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+}
+.overviewPanel .panel.pad {
+  padding: 22px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.overviewPanel .empty {
+  padding: 14px 0;
+  font-size: 13px;
+}
+@media (max-width: 710px) {
+  .todayMain {
+    --gutter: 16px;
+  }
+  .todayMain header {
+    padding: 0 15px 0 10px;
+    height: 54px;
+  }
+  .todayMain .openOverview {
+    padding: 0 9px;
+    min-height: 32px;
+    font-size: 12px;
+  }
+  .todayMain .hero {
+    height: min(38dvh, 360px);
+    min-height: 0;
+    margin: 0 auto;
+    border-radius: 20px;
+    align-items: center;
+    justify-content: flex-start;
+    flex-direction: column;
+    text-align: center;
+    padding: clamp(14px, 2.5dvh, 26px) 15px 0;
+  }
+  .todayMain .hero .pet {
+    top: auto;
+    bottom: 0;
+    right: 50%;
+    transform: translateX(50%);
+    height: 64%;
+    max-height: calc(100% - 102px);
+    width: auto;
+    max-width: 75%;
+  }
+  .todayMain .hero .eyebrow {
+    justify-content: center;
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+  .todayMain .hero .view {
+    width: 150%;
+    right: -10%;
+    height: 90%;
+    top: auto;
+    bottom: 0;
+  }
+  .todayMain .hero .stars {
+    right: 20%;
+    top: 45%;
+    text-shadow:
+      -185px 76px 0 #fff,
+      16px 77px 0 #ffffffb9;
+  }
+  .todayMain .hero h1 {
+    font-size: clamp(20px, 5.65vw, 26px);
+  }
+  .todayMain .hero p {
+    margin: 5px auto 0;
+    font-size: 13px;
+    max-width: 340px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .today-chat-log .turns {
+    padding: 17px 2px 9px;
+  }
+  .today-chat-log .bubble {
+    margin-bottom: 15px;
+  }
+  .today-chat-log .bubble.user {
+    padding: 8px 14px;
+  }
+  .today-chat-empty h2 {
+    justify-content: center;
+    font-size: 19px;
+  }
+  .starterActions {
+    gap: 7px;
+    margin-top: 15px;
+  }
+  .starterActions button {
+    font-size: 12px;
+    gap: 5px;
+    padding: 7px 10px;
+  }
+  .starterActions button svg {
+    height: 14px;
+    width: 14px;
+  }
+  .todayComposer {
+    margin-top: 6px;
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .today-chat-compose {
+    padding: 11px 12px 9px 15px;
+    border-radius: 20px;
+  }
+  .today-chat-hint {
+    font-size: 11px;
+    margin-top: 7px;
+  }
+  .today-chat-compose textarea {
+    min-height: 28px;
+  }
+  .composerActions {
+    margin-top: 3px;
+  }
+  .composerActions .send {
+    width: 33px;
+    height: 33px;
+  }
+  .overviewBody {
+    padding-inline: 18px;
+  }
+}
+@media (max-height: 655px) and (max-width: 710px) {
+  .todayMain .hero {
+    height: 29dvh;
+    padding: 0 39% 0 15px;
+    justify-content: center;
+    text-align: left;
+    align-items: flex-start;
+  }
+  .todayMain .hero .pet {
+    right: 19%;
+    top: 50%;
+    height: auto;
+    width: 39%;
+    transform: translate(50%, -50%);
+    max-height: 100%;
+  }
+  .todayMain .hero .eyebrow {
+    justify-content: flex-start;
+  }
+  .todayMain .hero p {
+    font-size: 12px;
+  }
+  .todayMain .hero h1 {
+    font-size: 17px;
+  }
+}
+.compact-chat .todayMain .hero {
+  display: none;
+}
+.compact-chat .todayMain header {
+  height: 44px;
+}
+.compact-chat .today-chat-hint {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chatSteps.active summary > span {
+    animation: none;
+    color: var(--blue);
+    background: none;
+  }
+  .today .overviewPanel[open],
+  .stepSpin {
+    animation: none;
+  }
+}
+
+.today-chat-log.hasPrevious {
+  mask-image: linear-gradient(transparent, #000 15px);
+}
+@media (max-width: 710px) {
+  .today-chat-log .chatMarkdown > * + * {
+    margin-top: 0.6em;
+  }
+  .today-chat-log .chatMarkdown ul {
+    padding-inline-start: 1.25em;
+  }
+  .today-chat-log .chatMarkdown li + li {
+    margin-top: 0.2em;
+  }
+}

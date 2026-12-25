@@ -1,0 +1,81 @@
+.chat .bubble.assistant:has(.chatOperation) {
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  background: none;
+}
+
+.chatOperation {
+  margin-top: 10px;
+  padding: 13px 15px;
+  width: min(100%, 540px);
+  min-width: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: #f9faff;
+  border: 1px solid #e1e6f3;
+  border-radius: 14px;
+}
+.chatOperation[data-state='pending'] {
+  background: linear-gradient(135deg, #f6f9ff 0%, #fff 80%);
+  border-color: #d2def6;
+  box-shadow: 0 3px 12px #2d51a50a;
+}
+.operationHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.operationHead b {
+  font-size: 14px;
+}
+.operationHead span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: #64748b;
+}
+.chatOperation:is([data-state='pending'], [data-state='running']) .operationHead span {
+  color: var(--blue);
+}
+.chatOperation[data-state='applied'] .operationHead span {
+  color: #087960;
+}
+.chatOperation p {
+  color: #4a5b74;
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+.chatOperation .operationResult {
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+}
+.chatOperation[data-state='failed'] :is(.operationHead span, .operationResult),
+.chatOperation .operationError {
+  color: #b53a43;
+}
+.operationActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.operationActions .btn {
+  min-height: 34px;
+}
+@media (max-width: 710px) {
+  .chatOperation {
+    padding: 10px 12px;
+    border-radius: 12px;
+  }
+  .operationActions .btn {
+    min-height: 36px;
+  }
+}

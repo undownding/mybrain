@@ -1,0 +1,339 @@
+/**
+ * Run after `pnpm build`. Use a disposable home and HTTP listener. No worker,
+ * OAuth, external PR, image API or real project data is involved.
+ */
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { chromium } from 'playwright'
+import type { Browser, Page } from 'playwright'
+import sharp from 'sharp'
+import type { AppData } from '../server/contracts.ts'
+
+if (!existsSync('dist/index.html')) throw Error('先运行 pnpm build，再运行 pnpm e2e。')
+const root = mkdtempSync(join(tmpdir(), 'mybrain-browser-'))
+const assets = resolve('.mybrain')
+const poster = existsSync(join(assets, 'companion', 'idle.png'))
+const animation = existsSync(join(assets, 'companion', 'idle.webm'))
+process.env.MYBRAIN_HOME = root
+process.env.CODEX_HOME = join(root, 'codex')
+const { buildApp } = await import('../server/app.ts')
+const { authDB, newCode } = await import('../server/pair.ts')
+const { openSpace, setSecret } = await import('../server/db.ts')
+const { tick } = await import('../server/evidence.ts')
+const app = await buildApp(root, undefined, assets)
+const auth = authDB(root)
+const projectName = '浏览器验收项目'
+const memo = '移动端登录偶尔超时'
+let browser: Browser | undefined
+let address = ''
+
+async function snapshot(page: Page) {
+  const res = await page.request.get(address + '/api/work/today')
+  assert.equal(res.status(), 200)
+  return (await res.json()) as AppData
+}
+
+async function connect(page: Page) {
+  await page.goto(address)
+  await page.getByLabel('配对码', { exact: true }).fill(newCode(auth))
+  await page.getByRole('button', { name: '配对此设备' }).click()
+  await page.locator('.today').waitFor()
+}
+
+async function openNavigation(page: Page) {
+  const toggle = page.getByRole('button', { name: '打开导航' })
+  if ((await toggle.isVisible()) && !(await page.locator('.shell.opened').count())) await toggle.click()
+}
+
+async function navigate(page: Page, hash: string) {
+  await openNavigation(page)
+  await page
+    .locator('aside a[href="#' + hash + '"]')
+    .last()
+    .click()
+  await page.waitForURL(address + '/#' + hash)
+}
+
+async function fits(page: Page, label: string) {
+  const { screen, width } = await page.evaluate(() => ({
+    screen: window.innerWidth,
+    width: document.documentElement.scrollWidth,
+  }))
+  assert.ok(width <= screen + 1, label + ' 横向溢出 ' + width + ' > ' + screen)
+}
+
+async function todayLayout(page: Page, phone: boolean) {
+  const input = page.getByLabel('今日消息', { exact: true })
+  await input.waitFor()
+  assert.equal(await page.locator('button.scope, .today .quick, .today .issueRow').count(), 0)
+  assert.equal(await page.getByText('快速记录', { exact: true }).count(), 0)
+  const banner = await page.locator('.today .hero').boundingBox()
+  const compose = await input.boundingBox()
+  const screen = page.viewportSize()!
+  assert.ok(banner && compose && banner.y + banner.height <= compose.y)
+  assert.ok(
+    compose.y > screen.height / 2 && compose.y + compose.height <= screen.height + 1,
+    '大对话框的输入区应在首屏下半部',
+  )
+  if (phone) assert.ok(banner.y + banner.height / 2 < screen.height / 2, '手机上的白龙简报应在上半屏')
+  const overview = page.getByRole('button', { name: '今日概览', exact: true })
+  await overview.click()
+  const panel = page.locator('dialog.overviewPanel[open]')
+  await panel.getByRole('heading', { name: '今日焦点' }).waitFor()
+  await panel.getByRole('heading', { name: '白龙的建议' }).waitFor()
+  await panel.getByRole('heading', { name: '项目进度' }).waitFor()
+  await fits(page, '今日概览')
+  await panel.evaluate(async (panel) => {
+    await Promise.all(panel.getAnimations().map((a) => a.finished))
+  })
+  const bounds = await panel.boundingBox()
+  assert.ok(bounds && bounds.x >= -1 && bounds.x + bounds.width <= screen.width + 1)
+  if (!phone) assert.ok(bounds.x > screen.width / 2, '桌面概览应从右边打开')
+  await panel.getByRole('button', { name: '关闭概览' }).click()
+  await panel.waitFor({ state: 'hidden' })
+  assert.equal(await overview.getAttribute('aria-expanded'), 'false')
+}
+
+async function companion(page: Page, mobile: boolean) {
+  const pet = page.locator('.today .hero .pet')
+  await pet.waitFor()
+  if (animation && !mobile) {
+    await page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('.hero video[data-mood="idle"]')
+      return !!video && video.readyState >= 2 && video.videoWidth > 0
+    })
+  } else if (poster && mobile) {
+    await page.waitForFunction(
+      () => !!document.querySelector<HTMLImageElement>('.hero .pet img')?.naturalWidth,
+    )
+  }
+  const first = await pet.boundingBox()
+  const viewport = page.viewportSize()!
+  assert.ok(first && first.width > 30 && first.height > 30)
+  const center = first.x + first.width / 2
+  assert.ok(
+    center > 0 && center < viewport.width && first.y + first.height / 2 < viewport.height,
+    '白龙应在首屏内',
+  )
+  await pet.click()
+  await pet.getByText('我在！').waitFor()
+  if (animation && !mobile && existsSync(join(assets, 'companion', 'happy.webm'))) {
+    await page.waitForFunction(
+      () => !!document.querySelector<HTMLVideoElement>('.hero video[data-mood="happy"]')?.videoWidth,
+    )
+  }
+  const next = await pet.boundingBox()
+  assert.ok(
+    next && Math.abs(next.x - first.x) < 2 && Math.abs(next.y - first.y) < 2,
+    '切换动作后白龙的锚点发生偏移',
+  )
+}
+
+async function send(page: Page, text: string) {
+  await page.getByLabel('项目消息').fill(text)
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await page.locator('.bubble.user').filter({ hasText: text }).first().waitFor()
+}
+
+async function desktop(page: Page) {
+  await page.getByRole('button', { name: '创建第一个项目' }).click()
+  const dialog = page.locator('dialog[open]')
+  await dialog.getByLabel('项目名称').fill(projectName)
+  await dialog.getByLabel('项目分组').fill('工作')
+  await dialog.locator('button[type="submit"]').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await page.getByRole('heading', { name: projectName }).waitFor()
+  await page.getByRole('button', { name: '存为备忘', exact: true }).click()
+  await send(page, memo)
+  await page.locator('.bubble.assistant').filter({ hasText: '记下了' }).waitFor()
+  const initial = await snapshot(page)
+  assert.equal(initial.projects[0].groupName, '工作')
+  assert.equal(initial.issues.length, 1)
+  assert.equal(initial.issues[0].status, 'inbox')
+  assert.equal(initial.memories.length, 1)
+  assert.equal(initial.issues[0].sourceId, initial.memories[0].sourceId)
+  assert.equal(initial.runs.length, 0)
+  await page.getByRole('button', { name: '绑定仓库' }).click()
+  await dialog.getByLabel('GitHub 仓库').fill('example/mobile')
+  await dialog.getByRole('button', { name: '绑定仓库' }).click()
+  await dialog.waitFor({ state: 'hidden' })
+  // Cover the legacy settings approval list separately from inline tool
+  // approvals, which require the simulated connected model in chatgpt-e2e.
+  const change = await page.request.post(address + '/api/work/settings/propose', {
+    headers: { origin: address },
+    data: { digestTime: '09:00', weekends: false },
+  })
+  assert.ok(change.ok())
+  await navigate(page, 'settings')
+  await page.locator('.ext-pending').getByText('09:00', { exact: true }).waitFor()
+  assert.equal((await snapshot(page)).settings.digestTime, '08:30')
+  await page.getByRole('button', { name: '确认应用' }).click()
+  await page.locator('.ext-pending').waitFor({ state: 'hidden' })
+  const settings = (await snapshot(page)).settings
+  assert.equal(settings.digestTime, '09:00')
+  assert.equal(settings.weekends, false)
+  await page.keyboard.press('Control+k')
+  await dialog.getByPlaceholder('搜索项目、事项、记忆和对话').fill('登录')
+  await dialog.getByText(memo, { exact: false }).first().waitFor()
+  await dialog.getByLabel('关闭').click()
+  await navigate(page, 'issues')
+  await page.getByRole('button', { name: '看板' }).click()
+  await page.locator('.board').getByText(memo).waitFor()
+  await page.getByRole('button', { name: '列表' }).click()
+  await page.getByLabel('完成事项').click()
+  await page.getByLabel('重新打开').waitFor()
+  assert.equal((await snapshot(page)).issues[0].status, 'done')
+  await page.getByLabel('重新打开').click()
+  await page.getByLabel('完成事项').waitFor()
+  assert.equal((await snapshot(page)).issues[0].status, 'todo')
+}
+
+// Advance only the reminder scheduler. Feed it a completed but unrelated PR.
+// Its evidence should be visible to the separately paired phone after restart.
+async function overnight() {
+  const ctx = openSpace('work', root)
+  try {
+    setSecret(ctx, 'github', 'simulated-token')
+    const date = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)
+    const night = Date.parse(date + 'T23:00:00+08:00') + 86400000
+    const morning = night + 10 * 3_600_000
+    const stamp = new Date(night - 60_000).toISOString()
+    const hooks = {
+      fetcher: async (url: string) =>
+        Response.json(
+          url.includes('state=open')
+            ? []
+            : [
+                {
+                  number: 13,
+                  title: 'Update documentation',
+                  body: null,
+                  head: { ref: 'docs' },
+                  state: 'closed',
+                  updated_at: stamp,
+                  merged_at: stamp,
+                },
+              ],
+        ),
+    }
+    await tick(ctx, night, hooks)
+    await tick(ctx, morning - 600_000, hooks)
+    await tick(ctx, morning, hooks)
+    await tick(ctx, morning + 60_000, hooks)
+  } finally {
+    ctx.db.close()
+  }
+}
+
+async function mobile(page: Page) {
+  await navigate(page, 'today')
+  await page.getByRole('button', { name: '今日概览', exact: true }).click()
+  const panel = page.locator('dialog.overviewPanel[open]')
+  await panel.locator('.issueRow').getByText(memo).waitFor()
+  const reminder = panel.locator('.suggestion').filter({ hasText: '暂未找到' })
+  assert.equal(await reminder.count(), 1)
+  await reminder.click()
+  const dialog = page.locator('dialog[open]:not(.overviewPanel)')
+  const evidence = await dialog.locator('.evidence').first().innerText()
+  for (const clue of [memo, 'example/mobile', '近 7 天'])
+    assert.ok(evidence.includes(clue), '提醒缺少核查依据 ' + clue)
+  await dialog.getByLabel('关闭').click()
+  if (await panel.isVisible()) await panel.getByRole('button', { name: '关闭概览' }).click()
+  assert.equal((await snapshot(page)).runs.length, 0)
+  await navigate(page, 'settings')
+  await page.getByLabel('晨报时间').waitFor()
+  assert.equal(await page.getByLabel('晨报时间').inputValue(), '09:00')
+  assert.equal(await page.getByRole('switch', { name: '周末提醒' }).getAttribute('aria-checked'), 'false')
+  const dream = page.getByRole('switch', { name: '整理 Codex 会话' })
+  assert.equal(await dream.getAttribute('aria-checked'), 'false')
+  await dream.click()
+  await page.getByRole('button', { name: '预览变更' }).click()
+  const apply = page.getByRole('button', { name: '确认应用' })
+  await apply.waitFor()
+  assert.equal((await snapshot(page)).settings.codexSessions, false)
+  await apply.click()
+  await page.getByRole('button', { name: '立即整理' }).click()
+  await page.getByText('请先在项目里绑定本地 Git 仓库。').waitFor()
+  await fits(page, '手机设置')
+  await navigate(page, 'album')
+  const png = await sharp({ create: { width: 24, height: 16, channels: 3, background: 'white' } })
+    .png()
+    .toBuffer()
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'layout.png', mimeType: 'image/png', buffer: png })
+  await page.getByText('layout.png').click()
+  await page.getByRole('button', { name: '编辑新版本' }).click()
+  await page.getByText('付费生图已关闭', { exact: false }).waitFor()
+  await fits(page, '手机相簿')
+  await navigate(page, 'projects')
+  await page
+    .locator('.projectGroup')
+    .filter({ hasText: '工作' })
+    .getByText(projectName, { exact: true })
+    .waitFor()
+  await fits(page, '手机项目分组')
+}
+
+async function exercise(browser: Browser, phone: boolean) {
+  const context = await browser.newContext({
+    viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    locale: 'zh-CN',
+    isMobile: phone,
+    hasTouch: phone,
+    reducedMotion: phone ? 'reduce' : 'no-preference',
+  })
+  const page = await context.newPage()
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.setDefaultTimeout(10_000)
+  try {
+    await connect(page)
+    await companion(page, phone)
+    await fits(page, '今日')
+    await todayLayout(page, phone)
+    if (!phone) await desktop(page)
+    await navigate(page, 'memory')
+    await page.getByPlaceholder('搜索记忆…').fill('登录')
+    await page.locator('.memory').getByText(memo, { exact: true }).first().waitFor()
+    await fits(page, '记忆')
+    if (phone) await mobile(page)
+    await page.waitForFunction(() => !!navigator.serviceWorker?.controller)
+    const cached = await page.evaluate(async () => {
+      const names = await caches.keys()
+      return (
+        await Promise.all(
+          names.map(async (n) => (await (await caches.open(n)).keys()).map((r) => new URL(r.url).pathname)),
+        )
+      ).flat()
+    })
+    assert.ok(cached.includes('/'))
+    assert.ok(!cached.some((path) => path.startsWith('/api/')), 'Service Worker 不应缓存私人数据')
+    assert.deepEqual(errors, [])
+    console.log(phone ? '手机端验证通过' : '桌面端验证通过')
+  } catch (e) {
+    console.error(phone ? 'mobile' : 'desktop', page.url(), errors)
+    throw e
+  } finally {
+    await context.close()
+  }
+}
+
+try {
+  address = await app.listen({ host: '127.0.0.1', port: 0 })
+  const chrome = process.env.CHROME_PATH || '/usr/bin/google-chrome'
+  browser = await chromium.launch({
+    headless: true,
+    ...(existsSync(chrome) ? { executablePath: chrome } : {}),
+  })
+  await exercise(browser, false)
+  await overnight()
+  await exercise(browser, true)
+} finally {
+  await browser?.close()
+  await app.close()
+  auth.close()
+  rmSync(root, { recursive: true, force: true })
+}

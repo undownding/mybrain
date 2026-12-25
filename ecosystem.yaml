@@ -1,0 +1,35 @@
+# Start from the repository root. Keep one web process and one queue consumer.
+apps:
+  - name: mybrain-web
+    script: ./server/main.ts
+    cwd: .
+    interpreter: node
+    node_args: --env-file-if-exists=deploy/mybrain.env
+    exec_mode: fork
+    instances: 1
+    watch: false
+    autorestart: true
+    restart_delay: 3000
+    min_uptime: 10000
+    max_restarts: 20
+    kill_timeout: 30000
+    env:
+      NODE_ENV: production
+      PORT: "4317"
+      PRINT_PAIR: "0"
+  - name: mybrain-worker
+    script: ./server/worker.ts
+    cwd: .
+    interpreter: node
+    node_args: --env-file-if-exists=deploy/mybrain.env
+    exec_mode: fork
+    instances: 1
+    watch: false
+    autorestart: true
+    restart_delay: 3000
+    min_uptime: 10000
+    max_restarts: 20
+    kill_timeout: 30000
+    env:
+      NODE_ENV: production
+      PRINT_PAIR: "0"

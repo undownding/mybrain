@@ -1,0 +1,272 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import fastify from 'fastify'
+import { importCodexProgress, recentCodexSessions } from '../server/codex-sessions.ts'
+import { all, defaults, one, openSpace, saveSettings, write } from '../server/db.ts'
+import { forget } from '../server/domain.ts'
+import { tick } from '../server/evidence.ts'
+import { registerExtensions } from '../server/extensions.ts'
+import type { Memory, Space } from '../server/contracts.ts'
+
+let ctx: Space, root: string, repo: string, folder: string
+const now = Date.parse('2026-01-22T23:10:00+08:00')
+const since = now - 1_000
+const line = (type: string, payload: object, at = since) =>
+  JSON.stringify({ timestamp: new Date(at).toISOString(), type, payload }) + '\n'
+const answer = (text: string, at = since) =>
+  line('event_msg', { type: 'task_complete', last_agent_message: text }, at)
+function file(id: string, content: string, cwd = repo, extra: object = {}) {
+  const path = join(folder, 'rollout-' + id + '.jsonl')
+  writeFileSync(
+    path,
+    line('session_meta', { id, cwd, source: 'cli', base_instructions: '已完成真实机密指令', ...extra }) +
+      content,
+  )
+  return path
+}
+function memories() {
+  return all<Memory>(ctx, "SELECT * FROM memories WHERE text LIKE 'Codex · %'")
+}
+function enable() {
+  saveSettings(ctx, { ...defaults, codexSessions: true })
+}
+function initGit() {
+  const git = join(repo, '.git')
+  mkdirSync(join(git, 'objects'))
+  mkdirSync(join(git, 'refs'))
+  writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(git, 'config'), '[remote "origin"]\nurl = git@github.com:Acme/app.git\n')
+}
+function worktree(name: string) {
+  const dir = join(root, 'trees', name)
+  const admin = join(repo, '.git', 'worktrees', name)
+  mkdirSync(dir, { recursive: true })
+  mkdirSync(admin, { recursive: true })
+  writeFileSync(join(dir, '.git'), 'gitdir: ' + admin)
+  writeFileSync(join(admin, 'gitdir'), join(dir, '.git'))
+  writeFileSync(join(admin, 'commondir'), '../..')
+  writeFileSync(join(admin, 'HEAD'), 'a'.repeat(40))
+  return dir
+}
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'dream-sessions-'))
+  repo = join(root, 'src')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  mkdirSync(join(repo, 'web'))
+  const home = join(root, 'codex')
+  vi.stubEnv('CODEX_HOME', home)
+  folder = join(home, 'sessions', '2026', '01', '01')
+  mkdirSync(folder, { recursive: true })
+  ctx = openSpace('work', root)
+  write(ctx, "INSERT INTO projects VALUES('p','App','','','#ccc',0,0)")
+  write(ctx, "INSERT INTO projects VALUES('q','Other','','','#ccc',0,0)")
+  write(ctx, "INSERT INTO repos VALUES('r','p','',?)", repo)
+})
+afterEach(() => {
+  ctx.db.close()
+  vi.unstubAllEnvs()
+  rmSync(root, { recursive: true, force: true })
+})
+it('manual import requires a confirmed setting and only returns local counters', async () => {
+  file('primary', answer('已修复输入框布局', Date.now() - 1000))
+  const app = fastify()
+  registerExtensions(app, () => ctx)
+  const post = (route: string, payload: object = {}) =>
+    app.inject({ method: 'POST', url: '/api/work/settings/' + route, payload })
+  try {
+    const proposal = await post('propose', { codexSessions: true })
+    expect((await post('codex-progress')).statusCode).toBe(400)
+    expect(memories()).toHaveLength(0)
+    expect((await post('review', { id: proposal.json().id, confirm: true })).statusCode).toBe(200)
+    const result = await post('codex-progress')
+    expect(result.statusCode).toBe(200)
+    expect(result.json()).toEqual({
+      enabled: true,
+      repositories: 1,
+      scanned: 1,
+      imported: 1,
+      skipped: 0,
+      unavailable: false,
+    })
+    expect(memories()[0].text).toContain('已修复输入框布局')
+  } finally {
+    await app.close()
+  }
+})
+it('requires opt-in and only stores sanitized completed progress from the selected Git checkout', async () => {
+  file(
+    'primary',
+    line('response_item', { type: 'function_call_output', output: '已完成工具输出' }) +
+      line('event_msg', { type: 'user_message', message: '用户请求已完成' }) +
+      line('response_item', { type: 'reasoning', text: '已完成隐藏思维' }) +
+      line('event_msg', { type: 'agent_message', message: '已完成中间消息' }) +
+      answer(
+        '已完成登录修复。\n新增配对码 123456\nUpdated token=example\n```\n已测试内嵌脚本\n```\n测试通过。\n执行 npm run dangerous',
+      ) +
+      answer('incomplete').slice(0, -6),
+    join(repo, 'web'),
+  )
+  expect(await importCodexProgress(ctx, now)).toMatchObject({ enabled: false, scanned: 0, imported: 0 })
+  enable()
+  expect(await importCodexProgress(ctx, now)).toMatchObject({ enabled: true, scanned: 1, imported: 1 })
+  expect(memories()).toEqual([
+    expect.objectContaining({
+      text: 'Codex · 会话 primary · 已完成登录修复。 测试通过。',
+      kind: 'summary',
+      projectId: 'p',
+      updatedAt: since,
+    }),
+  ])
+  expect(one(ctx, 'SELECT * FROM issues')).toBeUndefined()
+  expect(one(ctx, 'SELECT * FROM messages')).toBeUndefined()
+})
+it('ignores unrelated or ambiguous repos, nested repos, changed cwd, symlinked files, forks, old and failed turns', async () => {
+  enable()
+  const foreign = repo + '-other'
+  const nested = join(repo, 'nested')
+  for (const dir of [foreign, nested]) mkdirSync(join(dir, '.git'), { recursive: true })
+  const content = answer('已完成独立项目')
+  file('out', content, foreign)
+  file('nested', content, nested)
+  file('moved', line('turn_context', { cwd: foreign }) + content)
+  file('fork', content, repo, { forked_from_id: 'another' })
+  file('agent', content, repo, { source: { subagent: {} } })
+  file('stale', answer('已完成过去任务', now - 8 * 86400000))
+  file('failed', line('event_msg', { type: 'task_complete', error: {}, last_agent_message: '已完成' }))
+  const other = join(root, 'another.jsonl')
+  writeFileSync(other, line('session_meta', { id: 'link', cwd: repo }) + content)
+  symlinkSync(other, join(folder, 'rollout-link.jsonl'))
+  expect((await importCodexProgress(ctx, now)).imported).toBe(0)
+  file('primary', content)
+  write(ctx, "INSERT INTO repos VALUES('other','q','',?)", repo)
+  expect((await importCodexProgress(ctx, now)).repositories).toBe(0)
+  expect(memories()).toHaveLength(0)
+})
+it('exposes only a sanitized session slug and skips a reused checkout with a conflicting origin', async () => {
+  enable()
+  initGit()
+  file('before', answer('已完成原项目'), repo, { git: { repository_url: 'git@github.com:Acme/old.git' } })
+  file('after', answer('已完成新项目'), repo, {
+    git: { repository_url: 'https://user:fake-password@github.com:443/acme/app.git' },
+  })
+  file('missing', '')
+  const { sessions } = await recentCodexSessions(now)
+  expect(Object.fromEntries(sessions.map((s) => [s.id, s.slug]))).toEqual({
+    before: 'Acme/old',
+    after: 'acme/app',
+    missing: '',
+  })
+  expect(JSON.stringify(sessions)).not.toMatch(/fake-password|repository_url|已完成/)
+  write(ctx, "UPDATE repos SET slug='Acme/old'")
+  expect((await importCodexProgress(ctx, now)).imported).toBe(0)
+  write(ctx, "UPDATE repos SET slug=''")
+  expect((await importCodexProgress(ctx, now)).imported).toBe(1)
+  expect(memories()[0].text).toContain('已完成新项目')
+})
+it.each([false, true])(
+  'matches worktrees by main checkout only for an unambiguous project (shared %s)',
+  async (shared) => {
+    enable()
+    initGit()
+    const branch = worktree('topic')
+    write(ctx, "UPDATE repos SET path=? WHERE id='r'", branch)
+    if (shared) write(ctx, "INSERT INTO repos VALUES('other','q','',?)", repo)
+    file('main', answer('已修复主分支'), repo)
+    file('branch', answer('已修复主题分支'), branch)
+    file('other', answer('已修复独立分支'), worktree('other'))
+    expect(await importCodexProgress(ctx, now)).toMatchObject({
+      repositories: shared ? 2 : 1,
+      imported: shared ? 2 : 3,
+    })
+    const projects = Object.fromEntries(memories().map((m) => [m.text.split(' · ')[1], m.projectId]))
+    expect(projects).toEqual(
+      shared
+        ? { '会话 main': 'q', '会话 branch': 'p' }
+        : { '会话 main': 'p', '会话 branch': 'p', '会话 other': 'p' },
+    )
+  },
+)
+it('does not assign completions to the initial checkout after an unseen change of directory', async () => {
+  enable()
+  const foreign = join(root, 'elsewhere')
+  mkdirSync(join(foreign, '.git'), { recursive: true })
+  const tool = (size: number) =>
+    line('response_item', { type: 'function_call_output', output: 'x'.repeat(size) })
+  const moved = line('turn_context', { cwd: foreign })
+  file('near', moved + tool(650000) + answer('已修复其他仓库'))
+  file('far', moved + tool(1200000) + answer('已完成其他项目'))
+  file('back', moved + tool(1200000) + line('turn_context', { cwd: repo }) + answer('已完成本项目'))
+  file('outside', answer('已完成窗口外任务') + tool(650000))
+  expect((await importCodexProgress(ctx, now)).imported).toBe(1)
+  expect(memories()[0].text).toContain('已完成本项目')
+})
+it('uses a bounded tail, updates in place and respects corrections, pins and permanent forgetting', async () => {
+  enable()
+  const path = file('resumed', 'x'.repeat(800000) + '\n' + answer('已实现切换功能'))
+  expect((await importCodexProgress(ctx, now)).imported).toBe(1)
+  const { id } = memories()[0]
+  expect((await importCodexProgress(ctx, now)).imported).toBe(0)
+  appendFileSync(
+    path,
+    line('event_msg', {
+      type: 'turn_complete',
+      completed_at: now / 1000,
+      last_agent_message: 'Updated mobile layout.',
+    }),
+  )
+  expect((await importCodexProgress(ctx, now)).imported).toBe(1)
+  expect(memories()[0]).toMatchObject({
+    id,
+    version: 2,
+    text: 'Codex · 会话 resumed · Updated mobile layout.',
+  })
+  write(ctx, 'UPDATE memories SET pinned=1 WHERE id=?', id)
+  appendFileSync(path, answer('已修复', now + 1000))
+  expect((await importCodexProgress(ctx, now + 1000)).imported).toBe(0)
+  write(ctx, 'INSERT INTO versions SELECT id,version,text,updatedAt FROM memories WHERE id=?', id)
+  write(ctx, 'UPDATE memories SET pinned=0 WHERE id=?', id)
+  expect((await importCodexProgress(ctx, now + 1000)).imported).toBe(0)
+  forget(ctx, id)
+  appendFileSync(path, answer('已通过检查', now + 2000))
+  expect((await importCodexProgress(ctx, now + 2000)).imported).toBe(0)
+  expect(memories()).toEqual([])
+})
+it('imports only review or accepted workbench run summaries even when local sessions are unavailable', async () => {
+  enable()
+  vi.stubEnv('CODEX_HOME', join(root, 'absent'))
+  write(ctx, "INSERT INTO issues VALUES('i','p','登录','doing',NULL,1,1,NULL,NULL,NULL)")
+  for (const status of ['review', 'accepted', 'interrupted', 'discarded', 'failed']) {
+    write(
+      ctx,
+      "INSERT INTO runs(id,issueId,projectId,repoId,goal,acceptance,status,summary,createdAt,updatedAt) VALUES(?,'i','p','r','不要记录目标','不要记录要求',?,'已修复登录',?,?)",
+      status,
+      status,
+      since,
+      since,
+    )
+  }
+  expect(await importCodexProgress(ctx, now)).toMatchObject({ imported: 2, unavailable: true })
+  expect(
+    memories()
+      .map((m) => m.text)
+      .sort(),
+  ).toEqual(['Codex · 执行 accepted（已验收） · 已修复登录', 'Codex · 执行 review（待验收） · 已修复登录'])
+  expect(one(ctx, 'SELECT status FROM issues')).toEqual({ status: 'doing' })
+})
+it('runs once at night, does not feed the source into AI Dream, and honors opt-out while reading', async () => {
+  file('test', answer('已完成订阅改造'))
+  enable()
+  const pending = importCodexProgress(ctx, now)
+  saveSettings(ctx, defaults)
+  expect((await pending).imported).toBe(0)
+  saveSettings(ctx, { ...defaults, codexSessions: true, dream: true })
+  write(ctx, "INSERT INTO messages VALUES('m','p','user','近期进度',?)", now)
+  const model = vi.fn(async () => '{}')
+  await tick(ctx, now, { model })
+  await tick(ctx, now + 1000, { model })
+  expect(memories()).toHaveLength(1)
+  expect(model).toHaveBeenCalledTimes(1)
+  expect(JSON.stringify(model.mock.calls)).not.toContain('已完成订阅改造')
+})

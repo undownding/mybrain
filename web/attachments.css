@@ -1,0 +1,301 @@
+.composerActions .attachButton,
+.composer .attachButton {
+  margin-left: -6px;
+  color: #50678d;
+  border-radius: 50%;
+}
+.composerActions .attachButton {
+  margin-right: -10px;
+}
+.fileDrop .composer,
+.fileDrop .today-chat-compose {
+  outline: 2px dashed var(--blue);
+  outline-offset: 2px;
+  background: #f4f7ff;
+}
+.fileDrop .composer textarea,
+.fileDrop .today-chat-compose textarea {
+  background: transparent;
+}
+
+.attachmentStrip,
+.messageAttachments {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.4;
+}
+.attachmentStrip {
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  padding: 4px 2px;
+  scrollbar-width: thin;
+}
+.attachmentHint {
+  margin: 0 0 7px 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.attachmentError {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #ae3b43;
+  margin-bottom: 4px;
+}
+.attachmentError button {
+  flex: none;
+  padding: 6px;
+}
+.messageAttachments {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.evidence .messageAttachments {
+  margin-top: 6px;
+  justify-content: flex-start;
+}
+.messageAttachments:not(:last-child) {
+  margin-bottom: 6px;
+}
+.localFile,
+.savedFile {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  width: 212px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  color: #33496e;
+  text-align: left;
+  font-size: 13px;
+}
+.attachmentStrip .localFile {
+  flex: none;
+  width: 190px;
+  padding-right: 5px;
+}
+.attachmentIcon {
+  display: grid;
+  place-items: center;
+  background: var(--wash);
+  color: var(--blue);
+  width: 30px;
+  height: 34px;
+  border-radius: 8px;
+  flex: none;
+}
+.attachmentInfo {
+  flex: 1;
+  min-width: 0;
+}
+.attachmentInfo b,
+.attachmentInfo small,
+.attachmentDialogBar b {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.attachmentInfo b {
+  font-weight: 550;
+}
+.attachmentInfo small {
+  margin-top: 2px;
+  font-size: 11px;
+}
+.savedFile:hover {
+  border-color: #a8bcf4;
+  color: var(--blue);
+}
+.attachmentFrame {
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  padding: 2px 5px;
+  border-radius: 6px;
+  background: #172749ae;
+  color: white;
+  pointer-events: none;
+}
+.removeFile {
+  background: #f2f5fb;
+  color: #415371;
+  border-radius: 50%;
+  flex: none;
+  padding: 5px;
+}
+.removeFile:hover {
+  background: #e7ecf7;
+  color: var(--ink);
+}
+
+.localFile:has(.attachmentPicture),
+.sentPicture {
+  position: relative;
+  width: 126px;
+  max-width: 100%;
+  aspect-ratio: 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.attachmentStrip .localFile:has(.attachmentPicture) {
+  width: 58px;
+  flex: none;
+}
+.attachmentPicture {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #e9effb;
+  overflow: hidden;
+  border-radius: 11px;
+  cursor: zoom-in;
+}
+.attachmentPicture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.attachmentPicture + .removeFile,
+.sentPicture .attachmentDownload {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  color: #fff;
+  background: #172749ae;
+  box-shadow: 0 1px 3px #0002;
+  border-radius: 50%;
+}
+.sentPicture .attachmentDownload {
+  width: 28px;
+  height: 28px;
+  right: 6px;
+  top: 6px;
+}
+.sentPicture .attachmentDownload svg {
+  width: 15px;
+  height: 15px;
+}
+.attachmentPicture + .removeFile:hover,
+.sentPicture .attachmentDownload:hover {
+  background: #132649ec;
+  color: white;
+}
+
+dialog.attachmentDialog {
+  width: fit-content;
+  min-width: min(280px, 85vw);
+  max-width: calc(100vw - 20px);
+  padding: 0;
+  border: 0;
+  border-radius: 15px;
+  background: #171f2d;
+  color: white;
+}
+dialog.attachmentDialog::backdrop {
+  background: #071126be;
+}
+.attachmentDialogBar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px 8px 16px;
+  font-size: 13px;
+}
+.attachmentDialogBar b {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+.attachmentDialogBar .icon {
+  color: white;
+}
+.attachmentDialogBar .icon:hover {
+  background: #ffffff24;
+}
+.attachmentDialog > img {
+  display: block;
+  margin: auto;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100dvh - 100px);
+  object-fit: contain;
+}
+
+@media (max-width: 710px) {
+  .attachmentStrip .localFile:has(.attachmentPicture) {
+    width: 52px;
+  }
+  .attachmentHint {
+    font-size: 11px;
+    margin-bottom: 4px;
+  }
+  .composerActions .attachButton {
+    margin-right: -12px;
+  }
+  .messageAttachments .localFile:has(.attachmentPicture),
+  .sentPicture {
+    width: min(112px, 28vw);
+  }
+  .messageAttachments:has(.savedFile) .sentPicture {
+    width: min(72px, 19vw);
+  }
+  .messageAttachments .savedFile {
+    flex: 1 1 146px;
+    max-width: min(212px, 100%);
+  }
+}
+
+.attachmentHint label {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.attachmentHint input {
+  accent-color: var(--blue);
+}
+.textBtn.memoButton {
+  flex: none;
+  white-space: nowrap;
+  min-height: 30px;
+  border-radius: 8px;
+  padding: 0 7px;
+  font-size: 12px;
+  gap: 5px;
+}
+.textBtn.memoButton.selected {
+  background: #edf2ff;
+}
+.composerActions .memoButton {
+  margin-inline: -5px;
+}
+@media (max-width: 710px) {
+  .today-chat-compose .composerActions {
+    gap: 10px;
+  }
+  .composerActions .attachButton {
+    margin-right: -5px;
+  }
+  .composerActions .memoButton {
+    margin-inline: -2px;
+  }
+  .composerActions .modelName {
+    font-size: 11px;
+    gap: 4px;
+  }
+}
+@media (max-width: 385px) {
+  .composerActions .modelName {
+    display: none;
+  }
+}

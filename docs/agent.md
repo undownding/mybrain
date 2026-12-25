@@ -1,0 +1,80 @@
+# ChatGPT 订阅与 Codex 执行
+
+## 首次连接
+
+在运行 MyBrain 的电脑上用浏览器打开[设置 → 连接与权限](http://localhost:4317/#settings/connection)。所有分组共用一次 ChatGPT 订阅授权。Passkey 仅用来登录 MyBrain。
+
+1. 点击「Continue with ChatGPT」，在 OpenAI 页面选择账号并同意授权。
+2. 浏览器自动返回工作台。工作台验证身份和权限、保存本机凭据后才显示「已连接 ChatGPT」。请勿分享授权链接或回调地址。
+3. 若授权取消、失败或超时，回到同一入口重试。连接页会提示失败步骤。遇到 403 请先检查服务进程的出站网络与代理，浏览器能打开登录页并不代表服务能交换令牌或获取公钥。
+
+服务可通过 `MYBRAIN_HTTPS_PROXY` 为 ChatGPT 登录、模型请求和 Codex 配置代理，也会读取标准 HTTPS 代理环境变量和 `NO_PROXY`。若使用本机用户服务，Web 和 Worker 从 `~/.config/mybrain/service.env` 读取配置。使用可信的代理，避免把认证信息写入代码或日志。
+
+模型字段留空会使用该账号模型列表中的第一个可见模型。列出模型只能验证目录访问，发送一次对话才能确认实际模型权限。登录后，模型将收到当前项目的相关记忆、对话和近期活动。执行任务时还可能收到选中仓库中的代码片段。请先确认工作数据可以发送到所选工作区。
+
+- 使用 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) 动态注册和 PKCE，浏览器回调到相同端口的 `http://127.0.0.1:<端口>/auth/callback`。待授权请求五分钟内有效，同一时刻只接受最新一次。一次性凭据仅供发起授权的浏览器会话在原地址完成校验。验证签名、颁发者、客户端、nonce 和授权范围后保存凭据。
+- 工作台仅保存一个当前注册。凭据存放在 `work/credentials/siwc.json`，文件权限为 0600。不要共享、提交或导出凭据。应用使用 SQLite 锁串行刷新令牌。
+- 等待执行中的任务结束，再在「连接与权限」点击「断开连接」并确认，撤销可续订会话并移除本地令牌。注册标识会保留以便再次授权。如远程撤销失败，请到 ChatGPT 设置断开授权。
+- 订阅适用性和额度由 OpenAI 决定。连接不会导入 ChatGPT 历史。订阅额度耗尽或不可用时任务停止，不会切换到 API Key。付费图片服务独立配置。
+- 按[预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)逐轮发送上下文，使用流式响应并禁用服务端会话存储。一次对话可先查询项目、再核查 PR，带着工具结果继续回答。界面展示思考状态、工具用途、耗时和回执。Dream 没有对话工具权限。
+
+## 对话工具
+
+在「今日」跨项目安排工作，在项目对话里处理当前项目。直接说想办的事就好。比如「查移动端登录超时的原始备忘，看看绑定仓库的 PR #11 是否相关」。白龙会根据语义选择工具。后续可以说「把这个 PR 关联到原事项」，在卡片上核对项目和事项后确认。普通中文提问、否定或举例不会因为包含某个关键词就触发本机写入。
+
+下表列出 `mybrain` 下的工具，用户无需输入函数名。左侧操作可直接查询，右侧操作会在当前对话显示卡片。设置、项目、任务和资料都有独立的权限检查。
+
+| 场景                                              | 查询或核查                                                  | 需要在对话里确认                                            |
+| ------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------- |
+| 项目和分组                                        | `list_projects`                                             | `create_project`、`update_project`、`group_projects`        |
+| 仓库和自动发现                                    | `discover_projects`                                         | `import_projects`、`bind_repo`、`unbind_repo`               |
+| 事项、看板和晨报建议                              | `list_issues`、`list_suggestions`                           | `create_issue`、`update_issue`、`dismiss_suggestion`        |
+| 记忆和来源                                        | `search_memories`、`get_memory`                             | `update_memory`、`forget_memory`、`manual_dream`            |
+| 进度和 GitHub 证据                                | `review_work`、`list_pulls`、`get_pull_request`、`sync_prs` | 更改关联 PR 使用 `update_issue`                             |
+| 单次提醒                                          | `list_reminders`                                            | `create_reminder`、`reschedule_reminder`、`cancel_reminder` |
+| 已分享附件                                        | `list_attachments`、`read_attachment`                       | 附件随任务转交时核对 `dispatch_task` 的资料清单             |
+| Codex 派工、审批和验收                            | `list_runs`、`get_run`                                      | `dispatch_task`、`run_action`                               |
+| [设置与版本](extensions.md#设置和撤销)            | `get_settings`                                              | `update_settings`、`review_settings`、`revert_settings`     |
+| [Skills 和 MCP](extensions.md#添加-skills-和-mcp) | `list_extensions`、`read_skill`                             | `update_access`、`call_mcp`                                 |
+| [相簿和生图](extensions.md#图片与费用)            | `list_album`                                                | `save_image`、`generate_image`、`delete_image`              |
+
+创建项目、发现和导入仓库、跨项目分组及全局 Dream 请在今日对话进行。更改晨报、时区等基本设置会影响整个工作台。项目对话中只能调整本项目的 Skill 和 MCP 授权。
+
+### 直接记录和确认
+
+- 对话里提到明确进展、决策、交接或要求记录时，`save_memo` 必须引用用户原文。当前项目明确，或今日的当前消息唯一指向某个项目时，可把原文摘录直接写入并显示回执。改写原话需要确认。事实和已完成进度只需长期记忆，需跟进的备忘还会进入收件箱。无法确定目标时请核对项目。引用上一条用户消息保存时需要确认卡。`set_mood` 只切换白龙表情。
+- 想直接在本机记录问题时，点亮输入框旁的「存为备忘」，或使用 `/memo 内容`。本条直接走本地备忘流程，写入长期记忆和收件箱，原图及文件仅保存在本机。今日归属不清时先选择项目。下一条恢复普通对话。今日还支持单独发送 `/dream` 执行一次本地整理，或 `/reset` 开始新的上下文。
+- 看到「待确认」时，展开内容核对目标、权限、材料、时间和费用，再点「确认执行」或「取消」。模型不能提交这个点击。卡片仅对原对话生效，24 小时后过期，重置上下文也会让未处理的旧卡失效。同一卡片重复点击不会重复执行。目标或状态已变时，请刷新后重新查询。
+- 已发起的操作不会因为重置、关闭页面或模型后续回复失败而撤销。若连接中断，先查看卡片回执、执行记录、相簿或服务方账单，再决定是否重新请求。
+
+### 数据与权限边界
+
+- 普通在线对话把文本、[近期上下文](../README.md#今日对话)和本次工具查询结果发给 ChatGPT。今日可以按需查跨项目资料。项目对话限制在当前项目。备忘原话、执行日志摘录、diff、授权 Skill 指令、已保存的 Codex 进度和 PR 摘要都可能通过查询进入模型上下文。同一对话的短期对象引用、操作状态和回执摘录用于后续追问。
+- 手动本机备忘保存时不请求模型。其**文字**成为项目记录，后续可经项目历史、记忆检索、今日简报或已启用的 AI 夜间整理传给模型。附件有单独的分享开关，默认关闭。已分享的可读附件可在本轮和同一上下文的后续轮次中使用。今日备忘转存项目的附件副本保持本机专用。
+- Git 活动检查读取本地仓库。实时 PR 查询与同步会访问 GitHub，`sync_prs` 会更新本地快照和建议。工作台不会由此修改远程 PR。单次提醒由 Worker 发布到今日，已订阅的设备可收到通用推送。详见[证据和提醒](evidence.md)。
+- 账号授权、Passkey、设备订阅、API 密钥和服务启动配置需要本人在浏览器设置或主机上管理。对话会检查正文、文件名和提取的文字中常见的凭据格式，也会拦截部分敏感工具结果。检查范围有限，图片和无法解析的内容尤其需要自行核对。请勿把秘密粘贴到对话、附件或工具参数里。
+
+## 授权和验收任务
+
+本机需安装 Git 和支持命名权限配置的 Codex CLI，Worker 的 PATH 能找到两者。验证用版本为 Codex 0.180.0。Linux 需要允许 Codex 创建 bubblewrap 沙箱。仅绑定自己信任的本地仓库根目录，推送前请审查工作区中可能包含的敏感文件。
+
+1. 项目绑定本地 Git 仓库后，在对话中输入「让 Codex 修复……并运行测试」，在对话卡核对目标、仓库、原事项、验收条件和共享资料后确认。优先复用已有事项。需要新建时，卡片会说明。任务可引用已允许分享的文档摘录和去元数据的 WebP 预览。
+2. Worker 从当前提交创建独立的 detached worktree。主仓库中未提交的修改不会进入任务。每次执行使用独立的 Codex Home，持久保存线程编号。继续任务会重用工作树与线程。进程异常时请先核对现有状态。
+3. [Codex App Server](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) 通过标准输入输出通信，使用工作台的订阅授权。模型进程仅得到短期访问令牌，命令使用独立环境、工作树、临时目录、最小系统读取权限和项目技能目录。默认关闭联网，不允许无沙箱提权或额外主机目录访问。支持用户确认本轮沙箱联网和简单 MCP 确认。长任务单轮最多 45 分钟，令牌到期或外部服务异常后需手动继续。
+4. 只加载该项目已授权的技能元数据，匹配任务时再读取具体 SKILL.md。MCP 只启用所选工具，执行前重新核对本地清单。只安装可信的 MCP 服务和技能。管理者预设的 stdio 服务是本机程序，需独立限制其系统权限。需要复杂表单或浏览器跳转的 MCP 请求会被拒绝。
+5. 「接受」保存工作树并标记任务已完成，不自动提交或合并。Diff 最多展示 512 KiB。可以在任务详情里的工作树路径运行下面的命令手动整合。放弃将删除该任务的工作树和未提交的修改，不影响原始仓库。
+
+```sh
+cd /path/from/run/detail
+git status --short
+git diff
+git switch -c mybrain/reviewed-change
+git add --patch
+# 按需单独添加新文件，审核暂存结果，再提交
+git diff --cached
+git commit
+```
+
+## 验证
+
+`pnpm exec vitest run tests/agent.test.ts tests/chat-safety.test.ts tests/ops-*.test.ts` 使用临时仓库、模拟身份和隔离数据库。`pnpm e2e` 还会在浏览器中模拟授权拒绝、重试、跨回环域名返回和断开连接。额外运行 `MYBRAIN_TEST_CODEX=1 pnpm exec vitest run tests/agent.test.ts`，会启动真实 Codex CLI 并连接本机模拟 Responses 服务，检查权限配置、技能目录、首次对话和线程恢复。两组测试均不使用个人账户或真实额度。

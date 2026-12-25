@@ -1,0 +1,21 @@
+[Unit]
+Description=MyBrain %i
+Documentation=file://%h/.local/opt/mybrain/docs/deployment.md
+ConditionPathExists=%h/.local/opt/mybrain/server/%i.ts
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/opt/mybrain
+EnvironmentFile=%h/.config/mybrain/service.env
+Environment=NODE_ENV=production
+UnsetEnvironment=OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL ACCESS_TOKEN PRINT_PAIR
+ExecStart=/usr/bin/env node server/%i.ts
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=35
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

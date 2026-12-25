@@ -1,0 +1,420 @@
+.extensions {
+  display: grid;
+  gap: 18px;
+  max-width: 860px;
+  color: var(--ink);
+  font-size: 14px;
+  scroll-margin-top: 72px;
+}
+.extensions > * {
+  min-width: 0;
+}
+.extensions .panel {
+  padding: 22px 26px;
+}
+.extensions h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 16px;
+  font-weight: 650;
+  margin: 0 0 10px;
+}
+.extensions h3 svg {
+  color: var(--blue);
+  width: 19px;
+  height: 19px;
+}
+.extensions p,
+.extensions small {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin: 3px 0 0;
+  font-weight: 400;
+}
+.extensions b,
+.extensions strong {
+  font-weight: 600;
+}
+.extensions button:not(:disabled) {
+  cursor: pointer;
+}
+.extensions code {
+  background: var(--bg);
+  padding: 4px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.extensions :is(input:not([type='checkbox'], [type='file']), select, textarea) {
+  color: var(--ink);
+  background: var(--card);
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 14px;
+}
+.extensions input[type='number'] {
+  width: 110px;
+}
+.extensions textarea {
+  width: 100%;
+  resize: vertical;
+}
+.extensions :is(select, input, textarea):focus {
+  outline: 2px solid #abc5fe;
+  outline-offset: 1px;
+}
+.extensions .btn.ext-danger {
+  color: #b13445;
+}
+.ext-tabs {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  gap: 26px;
+}
+.ext-tabs button {
+  background: none;
+  border-bottom: 2px solid transparent;
+  padding: 0 0 12px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.ext-tabs button[aria-current] {
+  color: var(--blue);
+  border-color: var(--blue);
+  font-weight: 600;
+}
+.ext-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 0;
+  gap: 12px;
+}
+.ext-row + .ext-row,
+.ext-history + .ext-history {
+  border-top: 1px solid var(--line);
+}
+.ext-row:last-child {
+  padding-bottom: 0;
+}
+.ext-row input,
+.ext-row select {
+  width: 210px;
+}
+.ext-row input[type='time'] {
+  width: 132px;
+}
+.ext-row > button {
+  flex: none;
+}
+.ext-switch {
+  width: 38px;
+  height: 22px;
+  background: #d0d7e4;
+  border-radius: 99px;
+  padding: 3px;
+}
+.ext-switch span {
+  display: block;
+  background: white;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #18233e22;
+  transition: transform 0.16s;
+}
+.ext-switch[aria-checked='true'] {
+  background: var(--blue);
+}
+.ext-switch[aria-checked='true'] span {
+  transform: translateX(16px);
+}
+.ext-status {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg);
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.ext-status.on {
+  color: #167757;
+  background: #e9f9f2;
+}
+.ext-auth {
+  flex-wrap: wrap;
+}
+.ext-auth > [role='status'] {
+  flex: 1 1 300px;
+  overflow-wrap: anywhere;
+}
+.ext-auth .ext-status {
+  display: inline-block;
+  margin: 0 0 4px 8px;
+}
+.ext-status.failed {
+  color: #aa3948;
+  background: #fff3f3;
+}
+.ext-status.pending,
+.ext-status.verifying {
+  color: var(--blue);
+  background: var(--wash);
+}
+.ext-auth-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.ext-auth-actions .btn.ext-continue {
+  color: white;
+  background: #161616;
+  border-color: transparent;
+  border-radius: 22px;
+  padding: 0 17px;
+  min-height: 40px;
+}
+.ext-auth-actions .btn.ext-continue:hover:not(:disabled) {
+  background: #333;
+}
+.ext-auth-actions .textBtn {
+  font-size: 13px;
+}
+.ext-actions,
+.ext-toolbar,
+.ext-reference,
+.ext-line,
+.ext-grants > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ext-line input {
+  flex: 1;
+}
+.ext-actions {
+  justify-content: flex-end;
+  margin-top: 15px;
+}
+.ext-grants {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.ext-grants > div {
+  gap: 8px 18px;
+  margin-top: 8px;
+}
+.ext-grants label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.ext-grants input {
+  accent-color: var(--blue);
+}
+.ext-history {
+  padding: 14px 0;
+}
+.ext-history:last-child {
+  padding-bottom: 0;
+}
+.ext-diff {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0;
+}
+.ext-diff > div {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: minmax(65px, 1fr) minmax(0, 2fr) 16px minmax(0, 2fr);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.ext-diff del {
+  color: var(--muted);
+}
+.ext-diff strong {
+  color: var(--blue);
+}
+.extensions .ext-pending {
+  border-color: #bfd2fb;
+  box-shadow: inset 3px 0 0 #5382eb;
+}
+.ext-pending h3 small,
+.ext-toolbar span,
+.ext-toolbar b {
+  margin-right: auto;
+}
+.ext-toolbar span {
+  color: var(--muted);
+}
+.ext-toolbar b,
+.ext-grid strong,
+.ext-grid small,
+.ext-reference span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.extensions.ext-gallery {
+  max-width: none;
+}
+.ext-gallery select {
+  max-width: 40%;
+}
+.ext-gallery .ext-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  min-height: 365px;
+  text-align: center;
+  gap: 12px;
+}
+.ext-empty svg {
+  color: var(--blue);
+}
+.ext-empty h3 {
+  margin: 5px 0 0;
+}
+.ext-empty .btn {
+  margin-top: 6px;
+}
+.ext-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 212px), 1fr));
+  gap: 22px 16px;
+}
+.ext-grid button {
+  min-width: 0;
+  text-align: left;
+}
+.ext-grid strong,
+.ext-grid small {
+  display: block;
+}
+.ext-grid img {
+  width: 100%;
+  background: var(--card);
+  aspect-ratio: 4/3;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  object-fit: cover;
+  margin-bottom: 9px;
+}
+.ext-grid button:hover img {
+  outline: 2px solid #bdd1fa;
+}
+.ext-grid button:hover strong {
+  color: var(--blue);
+}
+.ext-reference {
+  margin-bottom: 12px;
+}
+.ext-reference img {
+  height: 48px;
+  width: 48px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.ext-preview {
+  width: min(760px, 94vw);
+  max-height: 90dvh;
+  margin: auto;
+  padding: 20px;
+  border: 0;
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--card);
+}
+.ext-preview::backdrop {
+  background: #0b173977;
+}
+.ext-preview > img {
+  width: 100%;
+  max-height: 55dvh;
+  margin: 16px 0 9px;
+  object-fit: contain;
+  border-radius: 9px;
+  background: var(--bg);
+}
+.ext-prompt {
+  max-height: 18dvh;
+  overflow: auto;
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 630px) {
+  .extensions {
+    gap: 12px;
+  }
+  .extensions .panel {
+    padding: 17px 15px;
+  }
+  .ext-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ext-row > div:first-child {
+    flex: 1 1 50%;
+  }
+  .extensions :is(input:not([type='checkbox'], [type='file']), textarea, select) {
+    font-size: 16px;
+  }
+  .ext-row input:not([type]) {
+    width: 100%;
+  }
+  .ext-row input[type='time'] {
+    width: 122px;
+  }
+  .ext-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 10px;
+  }
+  .ext-toolbar {
+    gap: 7px;
+  }
+  .ext-toolbar span {
+    display: none;
+  }
+  .ext-toolbar select {
+    flex: 1;
+  }
+  .ext-tabs {
+    gap: 18px;
+  }
+  .ext-diff > div {
+    grid-template-columns: 1fr 16px 1fr;
+  }
+  .ext-diff span {
+    grid-column: 1/-1;
+  }
+}
+.extensions p a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ext-grants label small {
+  display: block;
+}
+.ext-switch:focus-visible {
+  outline: 3px solid #b3caf8;
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ext-switch span {
+    transition: none;
+  }
+}

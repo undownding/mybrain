@@ -1,0 +1,100 @@
+.pairDivider {
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pairDivider:before,
+.pairDivider:after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: var(--line);
+}
+.keyHint {
+  font-size: 13px;
+  color: var(--muted);
+}
+.keyHint a {
+  color: var(--blue);
+  text-decoration: underline;
+}
+.keyInfo,
+.keyControls,
+.keyForm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.keyForm {
+  align-items: flex-end;
+  margin: 20px 0 15px;
+}
+.keyForm label {
+  min-width: 0;
+  flex: 1;
+  font-weight: 550;
+  font-size: 13px;
+}
+.keyForm input {
+  width: 100%;
+  display: block;
+  font-weight: 400;
+  margin-top: 6px;
+}
+.keyForm .btn {
+  min-height: 39px;
+}
+.keyEntry {
+  padding: 17px 0;
+}
+.keyEntry + .keyEntry {
+  border-top: 1px solid var(--line);
+}
+.keyEntry:last-child {
+  padding-bottom: 2px;
+}
+.keyInfo {
+  justify-content: space-between;
+}
+.keyInfo > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.keyInfo span {
+  font-size: 12px;
+  color: var(--blue);
+  padding: 3px 8px;
+  margin-left: 9px;
+  background: var(--wash);
+  border-radius: 7px;
+}
+.keyControls {
+  flex: none;
+}
+.revokeKey {
+  padding: 13px 16px;
+  margin-top: 10px;
+  background: #fff7f5;
+  border-radius: 12px;
+}
+.revokeKey .keyControls {
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+@media (max-width: 650px) {
+  .keyInfo,
+  .keyForm {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .keyForm label,
+  .keyForm > .btn {
+    width: 100%;
+  }
+  .extensions .ext-tabs {
+    gap: 16px;
+    font-size: 13px;
+  }
+}

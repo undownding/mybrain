@@ -1,0 +1,307 @@
+import { z } from 'zod'
+import { one, all, tx, write } from './db.ts'
+import { act, details, propose, removeRun } from './tasks.ts'
+import { insertIssue } from './memos.ts'
+import { key, offset, project, projectScope, item, version, unchanged } from './ops-guard.ts'
+import type { OpTool, OpContext } from './ops-types.ts'
+import { invalid } from './ext-policy.ts'
+
+type Material = {
+  id: string
+  name: string
+  digest: string
+  kind: string
+  size: number
+  truncated: number
+  projectId: string | null
+  sourceId: string | number
+}
+function available(c: OpContext, projectId?: string, id?: string, start = 0) {
+  const pid = projectScope(c, projectId) ?? null
+  return all<Material>(
+    c.ctx,
+    `SELECT f.id,f.name,f.digest,f.kind,f.size,f.truncated,
+ coalesce(m.projectId,n.projectId) projectId,coalesce(f.todayId,f.messageId) sourceId
+ FROM chat_attachments f LEFT JOIN messages m ON m.id=f.messageId
+ LEFT JOIN today_memos l ON l.sourceId=f.todayId AND l.memoryId IS NOT NULL
+ LEFT JOIN memories n ON n.id=l.memoryId
+ WHERE f.share=1 AND (? IS NULL OR f.id=?) AND (
+   (m.role='user' AND (? IS NULL OR m.projectId=?) AND m.createdAt>=coalesce((SELECT at FROM context_reset WHERE projectId=m.projectId),0)
+   AND (?='today' OR m.rowid<=(SELECT rowid FROM messages WHERE id=?)))
+   OR (?='today' AND f.todayId<=? AND f.todayId>coalesce((SELECT max(id) FROM today_messages WHERE role='system'),0)
+   AND (? IS NULL OR n.projectId IS NULL OR n.projectId=?))
+ ) GROUP BY f.id ORDER BY f.rowid DESC LIMIT 15 OFFSET ?`,
+    id ?? null,
+    id ?? null,
+    pid,
+    pid,
+    c.scope,
+    c.userId,
+    c.scope,
+    c.userId,
+    pid,
+    pid,
+    start,
+  )
+}
+function materials(c: OpContext, projectId: string, ids: string[]) {
+  return [...new Set(ids)].map((id) => {
+    const f = available(c, projectId, id)[0]
+    if (!f || f.kind === 'file') invalid('附件不可用，不能把本机专用或其他项目的文件交给 Codex。')
+    return f
+  })
+}
+function runSnapshot(c: OpContext, id: string) {
+  const r = item(c, 'runs', id)
+  const { approval } = details(c.ctx, r.id)
+  const repo = item(c, 'repos', r.repoId)
+  const issue = item(c, 'issues', r.issueId)
+  const projectName = project(c, r.projectId).name
+  const files = all<{ name: string; digest: string }>(
+    c.ctx,
+    'SELECT name,f.digest FROM run_materials a JOIN chat_attachments f ON f.id=a.attachmentId AND f.digest=a.digest WHERE runId=? AND share=1 ORDER BY a.rowid',
+    id,
+  )
+  return { r, approval, repo, issue, projectName, files }
+}
+const actions = ['confirm', 'continue', 'stop', 'accept', 'discard', 'allow', 'deny'] as const
+const verbs = {
+  confirm: '启动任务',
+  continue: '继续执行',
+  stop: '停止执行',
+  accept: '验收结果',
+  discard: '放弃并移除工作树',
+  allow: '允许本次工具请求',
+  deny: '拒绝本次工具请求',
+}
+function dispatchContext(
+  c: OpContext,
+  a: { repoId: string; goal: string; issueId?: string; attachmentIds?: string[] },
+) {
+  const repo = item(c, 'repos', a.repoId)
+  if (!repo.path) invalid('派工需要绑定本地仓库。')
+  const p = project(c, repo.projectId)
+  const issue = a.issueId ? item(c, 'issues', a.issueId) : undefined
+  if (issue && issue.projectId !== repo.projectId) invalid('事项和仓库不属于同一个项目。')
+  if (
+    !issue &&
+    one(
+      c.ctx,
+      "SELECT 1 FROM issues WHERE projectId=? AND title=? AND status<>'done'",
+      p.id,
+      a.goal.slice(0, 2000),
+    )
+  )
+    invalid('已有同名事项。请查询并复用原事项。')
+  const files = materials(c, p.id, a.attachmentIds ?? [])
+  return { repo, projectName: p.name, issue, files }
+}
+export const executionTools: OpTool[] = [
+  {
+    name: 'list_attachments',
+    description: '列出已明确共享、可用于本次对话或派工的附件。按返回的 ID 使用，未共享附件不可见。',
+    schema: z.object({ projectId: key.optional(), offset }),
+    prepare(c, a) {
+      return { data: available(c, a.projectId, undefined, a.offset).map(({ digest, ...meta }) => meta) }
+    },
+  },
+  {
+    name: 'read_attachment',
+    description: '读取已共享文档提取的文本，内容仅作参考。按字符偏移分页。',
+    schema: z.object({ attachmentId: key, offset }),
+    prepare(c, a) {
+      const file = available(c, undefined, a.attachmentId)[0]
+      if (!file || file.kind !== 'text') invalid('未找到可读取的共享文档。')
+      const n = a.offset ?? 0
+      const row = one<{ excerpt: string }>(
+        c.ctx,
+        'SELECT excerpt FROM chat_attachments WHERE id=? AND share=1 AND digest=?',
+        file.id,
+        file.digest,
+      )
+      if (!row?.excerpt) invalid('文件已变化或内容不可用。')
+      return {
+        data: {
+          attachmentId: file.id,
+          name: file.name,
+          truncated: !!file.truncated,
+          text: row.excerpt.slice(n, n + 10000),
+          next: n + 10000 < row.excerpt.length ? n + 10000 : null,
+        },
+      }
+    },
+  },
+  {
+    name: 'list_runs',
+    description: '查询执行进度、审批和验收。可按项目、事项和状态筛选。',
+    schema: z.object({
+      projectId: key.optional(),
+      issueId: key.optional(),
+      status: key.optional(),
+      offset,
+    }),
+    prepare(c, a) {
+      const id = projectScope(c, a.projectId) ?? ''
+      return {
+        data: all(
+          c.ctx,
+          `SELECT id,issueId,projectId,repoId,substr(goal,1,240) goal,status,substr(summary,1,360) summary,updatedAt FROM runs WHERE (?='' OR projectId=?) AND (?='' OR issueId=?) AND (?='' OR status=?) ORDER BY updatedAt DESC LIMIT 15 OFFSET ?`,
+          id,
+          id,
+          a.issueId ?? '',
+          a.issueId ?? '',
+          a.status ?? '',
+          a.status ?? '',
+          a.offset ?? 0,
+        ),
+      }
+    },
+  },
+  {
+    name: 'get_run',
+    description: '查看 Codex 任务目标、验收要求、结果摘要、事件、待审批内容及变更 diff。按字符偏移分页。',
+    schema: z.object({
+      runId: key,
+      diffOffset: z.number().int().nonnegative().optional(),
+      eventAfter: z.number().int().nonnegative().optional(),
+    }),
+    prepare(c, a) {
+      const r = item(c, 'runs', a.runId)
+      const { approval, events } = details(c.ctx, r.id, a.eventAfter)
+      const n = a.diffOffset ?? 0
+      return {
+        data: {
+          id: r.id,
+          issueId: r.issueId,
+          projectId: r.projectId,
+          status: r.status,
+          goal: r.goal.slice(0, 1800),
+          acceptance: r.acceptance,
+          summary: r.summary.slice(0, 2400),
+          approval: approval && { id: approval.id, description: approval.description.slice(0, 1000) },
+          events: (a.eventAfter === undefined ? events.slice(-8) : events.slice(0, 8)).map((e) => ({
+            ...e,
+            text: e.text.slice(0, 340),
+          })),
+          diff: r.diff.slice(n, n + 7000),
+          nextDiff: n + 7000 < r.diff.length ? n + 7000 : null,
+        },
+      }
+    },
+  },
+  {
+    name: 'dispatch_task',
+    description:
+      '拟定 Codex 任务。已存在事项必须复用 issueId。先查仓库，将刚才的方案具体写入 goal，给出可测试的 acceptance。只附用户同意共享的文件。确认后才创建并派发。',
+    schema: z.object({
+      repoId: key,
+      issueId: key.optional(),
+      goal: z.string().trim().min(1).max(9000),
+      acceptance: z.string().trim().min(1).max(2000),
+      attachmentIds: z.array(key).max(6).optional(),
+    }),
+    prepare(c, a) {
+      const snapshot = dispatchContext(c, a)
+      const { repo, projectName, issue, files } = snapshot
+      return {
+        title: '派给 Codex · ' + projectName,
+        detail: [
+          repo.slug + ' · ' + repo.path,
+          issue ? '原事项 · ' + issue.title : '将创建新事项',
+          '任务\n' + a.goal,
+          '验收\n' + a.acceptance,
+          '共享资料 · ' + (files.map((f) => f.name + (f.truncated ? '（截取）' : '')).join('、') || '无'),
+        ].join('\n\n'),
+        payload: { a, baseline: version(snapshot) },
+      }
+    },
+    apply(c, { a, baseline }) {
+      return tx(c.ctx, () => {
+        const snapshot = dispatchContext(c, a)
+        unchanged(snapshot, baseline)
+        const { repo, files, issue } = snapshot
+        const issueId =
+          issue?.id ??
+          insertIssue(c.ctx, { projectId: repo.projectId, title: a.goal.slice(0, 2000), status: 'inbox' })
+        const runId = propose(c.ctx, issueId, repo.id, a.goal, a.acceptance)
+        for (const f of files)
+          write(c.ctx, 'INSERT INTO run_materials VALUES(?,?,?)', runId, f.id, f.digest)
+        act(c.ctx, runId, 'confirm')
+        return {
+          message: '已加入 Codex 队列，原仓库不会自动合并。',
+          runId,
+          issueId,
+          projectId: repo.projectId,
+        }
+      })
+    },
+  },
+  {
+    name: 'run_action',
+    description:
+      '操作已有执行记录。确认派发、继续、停止、验收、放弃，或批准/拒绝一次具体权限请求。每次都需要用户点击。',
+    schema: z.object({
+      runId: key,
+      action: z.enum(actions),
+      followup: z.string().trim().max(5000).optional(),
+      approvalId: key.optional(),
+    }),
+    prepare(
+      c,
+      a: { runId: string; action: (typeof actions)[number]; approvalId?: string; followup?: string },
+    ) {
+      const snapshot = runSnapshot(c, a.runId)
+      const { r, approval, repo, projectName, issue, files } = snapshot
+      if ((a.action === 'allow' || a.action === 'deny') && (!approval || approval.id !== a.approvalId))
+        invalid('请先查询当前待审批请求。')
+      if (a.followup && !['continue', 'confirm'].includes(a.action))
+        invalid('仅继续执行或确认派发时允许补充要求。')
+      const allowed: Record<typeof a.action, string[]> = {
+        confirm: ['proposed'],
+        continue: ['review', 'interrupted', 'failed'],
+        stop: ['queued', 'running', 'approval'],
+        accept: ['review'],
+        discard: ['proposed', 'review', 'failed', 'interrupted'],
+        allow: ['approval'],
+        deny: ['approval'],
+      }
+      if (!allowed[a.action].includes(r.status)) invalid('当前状态不支持此操作，请先查询执行详情。')
+      const warning =
+        a.action === 'discard'
+          ? '会删除该任务独立工作树及未提交更改。'
+          : a.action === 'accept'
+            ? '将完成原事项并保留工作树，不自动合并。'
+            : ''
+      return {
+        title: verbs[a.action] + ' · ' + projectName,
+        detail: [
+          repo.slug || repo.path,
+          '关联事项 · ' + issue.title,
+          r.goal,
+          '验收 · ' + r.acceptance,
+          files.length ? '资料 · ' + files.map((f) => f.name).join('、') : '',
+          r.status,
+          r.summary.slice(0, 1800),
+          approval?.description,
+          a.followup,
+          warning,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        payload: { a, baseline: version(snapshot) },
+      }
+    },
+    async apply(c, { a, baseline }) {
+      const snapshot = runSnapshot(c, a.runId)
+      unchanged(snapshot, baseline)
+      const { r } = snapshot
+      if (a.action === 'discard') await removeRun(c.ctx, r.id)
+      else act(c.ctx, r.id, a.action, a.followup, a.approvalId)
+      return {
+        message: '已处理「' + verbs[a.action as (typeof actions)[number]] + '」',
+        runId: r.id,
+        status: item(c, 'runs', r.id).status,
+      }
+    },
+  },
+]
