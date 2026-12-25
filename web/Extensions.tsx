@@ -24,6 +24,7 @@ import type { Asset } from '../server/ext-images.ts'
 import { api, url as apiUrl } from './ui.tsx'
 import './extensions.css'
 import { Passkeys } from './Passkeys'
+import { ThemePicker } from './theme'
 
 type Props = { data: AppData; refresh: () => Promise<void>; notify: (text: string) => void }
 type Revision = {
@@ -691,6 +692,7 @@ function Preferences({ data, refresh, notify }: Props) {
       {tab === 3 && <Passkeys notify={notify} />}
       {tab === 0 && (
         <>
+          <ThemePicker />
           <section className="panel">
             <h3>
               <Bell />

@@ -5,10 +5,11 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: white;
+  background: var(--canvas);
   overflow: hidden;
 }
 .todayMain header {
+  background: var(--canvas);
   flex: none;
   border: none;
   padding: 0 var(--gutter);
@@ -18,9 +19,9 @@
   font-weight: 650;
 }
 .todayMain .openOverview {
-  border-color: #dbe4f6;
-  color: #3257af;
-  background: #f6f9ff;
+  border-color: var(--accent-line);
+  color: var(--blue);
+  background: var(--accent-soft);
 }
 .todayMain .content {
   flex: 1;
@@ -44,14 +45,12 @@
   height: clamp(155px, 23dvh, 232px);
   min-height: 0;
   flex: none;
-  background:
-    radial-gradient(ellipse at 76% 100%, #fff9, transparent 48%),
-    linear-gradient(115deg, #eef5ff 0%, #deebff 46%, #dcdeff 76%, #eee6ff);
+  background: var(--hero);
 }
 .today .hero .eyebrow {
   font-size: 13px;
   font-weight: 550;
-  color: #546da1;
+  color: var(--hero-sub);
   gap: 8px;
 }
 .today .hero h1 {
@@ -61,7 +60,7 @@
 }
 .today .hero p {
   line-height: 1.7;
-  color: #526488;
+  color: var(--hero-sub);
   margin: 10px 0 0;
 }
 .today .hero .pet {
@@ -88,7 +87,7 @@
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #dce1eb transparent;
+  scrollbar-color: var(--strong-line) transparent;
 }
 .today-chat-log .turns {
   width: var(--turn-width);
@@ -107,13 +106,13 @@
 .today-chat-log .bubble.user {
   padding: 10px 18px;
   border-radius: 20px 20px 5px 20px;
-  color: #243a64;
-  background: #edf3ff;
+  color: var(--message);
+  background: var(--wash);
   max-width: 82%;
 }
 .today-chat-log .bubble.assistant {
   background: none;
-  color: #1d283c;
+  color: var(--ink);
   width: 100%;
   max-width: 100%;
   padding: 0 2px;
@@ -153,24 +152,24 @@
   border-radius: 99px;
   padding: 9px 15px;
   font-size: 13px;
-  color: #475672;
-  background: white;
+  color: var(--secondary);
+  background: var(--card);
 }
 .starterActions button:hover {
-  border-color: #b7cbff;
-  color: #284ec2;
-  background: #f7f9ff;
+  border-color: var(--focus);
+  color: var(--blue);
+  background: var(--accent-soft);
 }
 .starterActions button svg {
   width: 16px;
   height: 16px;
-  color: #5172dc;
+  color: var(--blue);
 }
 .starterActions button:nth-child(2) svg {
-  color: #1d9c88;
+  color: var(--green);
 }
 .starterActions button:nth-child(3) svg {
-  color: #9161d6;
+  color: var(--purple);
 }
 .today-chat-boundary {
   display: flex;
@@ -198,8 +197,8 @@
 }
 .today-chat-compose {
   border-radius: 23px;
-  border: 1px solid #d8dfed;
-  background: white;
+  border: 1px solid var(--strong-line);
+  background: var(--card);
   padding: 15px 14px 12px 19px;
   box-shadow:
     0 5px 23px #22345f0e,
@@ -208,7 +207,7 @@
 }
 .today-chat-compose:focus-within {
   outline: none;
-  border-color: #a8bcf4;
+  border-color: var(--focus);
   box-shadow:
     0 4px 24px #3150cb12,
     0 0 0 3px #496dd009;
@@ -228,7 +227,7 @@
   padding: 0 2px;
 }
 .today-chat-compose textarea::placeholder {
-  color: #909bb0;
+  color: var(--faint);
 }
 .composerActions {
   display: flex;
@@ -239,7 +238,7 @@
 .modelName {
   display: flex;
   align-items: center;
-  color: #63728b;
+  color: var(--muted);
   font-size: 12px;
   gap: 7px;
   min-width: 0;
@@ -266,13 +265,13 @@
 }
 .composerActions .send:disabled {
   opacity: 1;
-  background: #e9eef7;
-  color: #899ab6;
+  background: var(--hover);
+  color: var(--faint);
   box-shadow: none;
 }
 .today-chat-hint {
   font-size: 12px;
-  color: #808da4;
+  color: var(--muted);
   margin: 11px 0 0;
   text-align: center;
 }
@@ -290,7 +289,7 @@
   height: 36px;
   border: 1px solid var(--line);
   border-radius: 50%;
-  background: #fffe;
+  background: var(--card);
   box-shadow: 0 1px 7px #1111;
 }
 .today-chat-project,
@@ -306,7 +305,7 @@
   margin: 0;
 }
 .today-chat-project select {
-  background: white;
+  background: var(--card);
   padding: 5px 10px;
   border-radius: 7px;
   min-width: 0;
@@ -314,7 +313,7 @@
   border: 1px solid var(--line);
 }
 .chatSteps {
-  color: #78869d;
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.65;
   margin: 0 0 10px;
@@ -344,7 +343,7 @@
 }
 .chatSteps.active summary > span {
   color: transparent;
-  background: linear-gradient(110deg, #647493 25%, #bfcff7 40%, #3258ce 56%, #647493 75%);
+  background: var(--glint);
   background-size: 270% 100%;
   background-clip: text;
   animation: chatGlint 1.7s linear infinite;
@@ -361,12 +360,12 @@
   color: var(--blue);
 }
 .chatSteps.failed summary {
-  color: #995239;
+  color: var(--amber);
 }
 .chatSteps ol {
   margin: 9px 0 13px 6px;
   padding: 2px 0 2px 18px;
-  border-left: 1px solid #dce4f2;
+  border-left: 1px solid var(--line);
 }
 .chatSteps li {
   display: flex;
@@ -384,11 +383,11 @@
 }
 .chatSteps li b {
   font-weight: 500;
-  color: #415371;
+  color: var(--secondary);
 }
 .chatSteps li code {
   font-size: 11px;
-  background: #f3f6fc;
+  background: var(--soft);
   padding: 3px 5px;
   border-radius: 5px;
   margin-left: 6px;
@@ -436,7 +435,7 @@
 }
 .chatMarkdown code {
   font-size: 0.9em;
-  background: #f1f4f9;
+  background: var(--soft);
   border-radius: 5px;
   padding: 0.16em 0.32em;
 }
@@ -446,7 +445,7 @@
 }
 .chatMarkdown pre {
   padding: 14px 16px;
-  background: #f5f7fb;
+  background: var(--soft);
   border-radius: 12px;
   line-height: 1.6;
 }
@@ -455,25 +454,25 @@
   padding: 0;
 }
 .chatMarkdown blockquote {
-  color: #65708b;
-  border-left: 3px solid #cdd7eb;
+  color: var(--muted);
+  border-left: 3px solid var(--strong-line);
   padding-left: 1em;
 }
 .chatMarkdown :is(td, th) {
   padding: 6px 10px;
   text-align: left;
-  border: 1px solid #dfe4ed;
+  border: 1px solid var(--line);
   min-width: 72px;
 }
 .chatMarkdown th {
-  background: #f6f8fc;
+  background: var(--soft);
 }
 .shell aside .sideGroup summary {
   display: flex;
   gap: 6px;
   align-items: center;
   padding: 6px;
-  color: #636f85;
+  color: var(--muted);
   font-size: 13px;
   list-style: none;
 }
@@ -485,7 +484,7 @@
 }
 .sideGroup summary small {
   margin-left: auto;
-  color: #9ca6b8;
+  color: var(--faint);
 }
 .shell aside .sideGroup a {
   padding-left: 26px;
@@ -501,7 +500,7 @@
   margin: 0;
   border: 0;
   border-radius: 0;
-  background: white;
+  background: var(--card);
   box-shadow: -18px 0 48px #11224d15;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -516,7 +515,7 @@
   }
 }
 .today .overviewPanel::backdrop {
-  background: #15254730;
+  background: var(--veil);
 }
 .overviewBody {
   padding: 0 24px max(22px, env(safe-area-inset-bottom));
@@ -527,7 +526,7 @@
   margin: 0;
   position: sticky;
   top: 0;
-  background: white;
+  background: var(--card);
   z-index: 1;
   border-bottom: 1px solid var(--line);
 }

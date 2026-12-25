@@ -1,0 +1,164 @@
+// Real browser and loopback server, disposable database, synthetic files only.
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium, type Browser, type Page } from 'playwright'
+import type { AppData } from '../server/contracts.ts'
+
+if (!existsSync('dist/index.html')) throw Error('请先运行 pnpm build。')
+const home = (process.env.MYBRAIN_HOME = mkdtempSync(join(tmpdir(), 'mybrain-records-')))
+process.env.CODEX_HOME = join(home, 'codex')
+delete process.env.MYBRAIN_ORIGIN
+delete process.env.MYBRAIN_PASSKEY_RP_ID
+const { buildApp } = await import('../server/app.ts')
+const { authDB, newCode } = await import('../server/pair.ts')
+const app = await buildApp(home)
+const auth = authDB(home)
+let browser: Browser | undefined
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+
+async function capture(page: Page, name: string) {
+  const wide = await page.evaluate(() =>
+    [
+      document.documentElement,
+      ...document.querySelectorAll('dialog[open], .todoList, .recordFilters, .memory'),
+    ]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1)
+      .map((el) => el.className || el.tagName),
+  )
+  assert.deepEqual(wide, [], name + ' 横向溢出')
+  await page.screenshot({ path: 'test-results/records-' + name + '.png', animations: 'disabled' })
+}
+
+try {
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+  const chrome = process.env.CHROME_PATH || '/usr/bin/google-chrome'
+  browser = await chromium.launch(existsSync(chrome) ? { executablePath: chrome } : {})
+  const errors: string[] = []
+  for (const mobile of [false, true]) {
+    const tag = mobile ? 'mobile' : 'desktop'
+    const page = await browser.newPage({
+      viewport: mobile ? { width: 375, height: 812 } : { width: 1366, height: 840 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      colorScheme: mobile ? 'dark' : 'light',
+      locale: 'zh-CN',
+    })
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.setDefaultTimeout(7500)
+    await page.goto(origin + '/#issues')
+    await page.getByLabel('配对码', { exact: true }).fill(newCode(auth))
+    await button(page, '配对此设备').click()
+    await page.locator('.issuePage').waitFor()
+    const snapshot = async (): Promise<AppData> =>
+      (await page.request.get(origin + '/api/work/today')).json()
+    const project = await page.request.post(origin + '/api/work/projects', {
+      headers: { origin },
+      data: { name: mobile ? '移动端体验' : '桌面端体验' },
+    })
+    const projectId: string = (await project.json()).id
+    await page.reload()
+    await page.getByLabel('筛选项目').selectOption(projectId)
+    await button(page, '添加事项').click()
+    const dialog = page.getByRole('dialog')
+    const title = '核对' + (mobile ? '手机' : '桌面') + '上的操作流程'
+    const body = '从登录页进入项目，核对时间展示、按钮反馈和窄屏布局。'
+    await dialog.getByLabel('事项标题').fill(title)
+    const content = dialog.getByLabel('正文')
+    await content.fill(body)
+    await content.evaluate((input) => {
+      const transfer = new DataTransfer()
+      transfer.items.add(new File(['fixture'], '核对说明.txt', { type: 'text/plain' }))
+      input.dispatchEvent(
+        new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }),
+      )
+    })
+    const picker = page.waitForEvent('filechooser')
+    await button(page, '添加附件').click()
+    await (
+      await picker
+    ).setFiles({ name: '界面截图.png', mimeType: 'image/png', buffer: readFileSync('dist/icon-192.png') })
+    await button(page, '移除 界面截图.png').waitFor()
+    const first = '用配对码登录',
+      second = '核对清单布局'
+    for (const task of [first, second]) {
+      await dialog.getByLabel('新待办').fill(task)
+      await dialog.getByLabel('新待办').press('Enter')
+    }
+    await dialog.getByRole('checkbox', { name: first }).check()
+    await capture(page, 'draft-' + tag)
+    await dialog.locator('button[type=submit]').click()
+    await dialog.waitFor({ state: 'hidden' })
+    await page.reload()
+    await page.getByLabel('筛选项目').selectOption(projectId)
+    const row = page.locator('.issueRow').filter({ hasText: title })
+    await row.getByText(body).waitFor()
+    await row.getByText('2 个附件').waitFor()
+    assert.ok(await row.getByRole('checkbox', { name: first }).isChecked())
+    await row.getByRole('checkbox', { name: second }).click()
+    await row.getByText('0 项待办', { exact: false }).waitFor()
+    await capture(page, 'list-' + tag)
+    if (mobile) {
+      await page.setViewportSize({ width: 320, height: 640 })
+      await capture(page, 'narrow')
+      await page.setViewportSize({ width: 375, height: 812 })
+    }
+    await button(page, '看板').click()
+    await page.locator('.board').getByRole('checkbox', { name: first }).click()
+    await page.locator('.board summary').filter({ hasText: '1 项待办' }).waitFor()
+    await capture(page, 'board-' + tag)
+    await button(page, '列表').click()
+    await page.getByPlaceholder('搜索事项…').fill('核对说明')
+    await row.getByText(title).click()
+    await button(page, '查看 界面截图.png').click()
+    await page
+      .locator('.attachmentDialog[open] > img')
+      .evaluate((img) => (img as HTMLImageElement).decode())
+    await button(page, '关闭预览').click()
+    const download = page.waitForEvent('download')
+    await page.getByRole('link', { name: '下载 核对说明.txt' }).click()
+    assert.equal(readFileSync(await (await download).path(), 'utf8'), 'fixture')
+    await button(page, '移除 界面截图.png').click()
+    await button(page, '编辑待办').click()
+    await button(page, '删除待办 ' + first).click()
+    await dialog.getByLabel('待办标题 1').fill('核对间距')
+    await dialog.locator('button[type=submit]').click()
+    await dialog.waitFor({ state: 'hidden' })
+    const issue = (await snapshot()).issues.find((i) => i.projectId === projectId)!
+    assert.equal(issue.body, body)
+    assert.equal(issue.attachments?.length, 1)
+    assert.deepEqual(
+      issue.todos?.map((t) => [t.title, t.done]),
+      [['核对间距', true]],
+    )
+
+    await page.goto(origin + '/#memory')
+    await page.getByLabel('筛选项目').selectOption(projectId)
+    await button(page, '新记忆').click()
+    await dialog.getByLabel('记忆内容').fill('约定每周五检查移动布局。')
+    await dialog.locator('[name=kind]').selectOption('decision')
+    await dialog.getByLabel('置顶并优先检索').check()
+    await dialog.locator('button[type=submit]').click()
+    await dialog.waitFor({ state: 'hidden' })
+    await page.getByLabel('筛选记忆类型').selectOption('decision')
+    await page.getByPlaceholder('搜索记忆…').fill('移动布局')
+    await page.locator('.memory').click()
+    const edited = '约定每周五检查移动布局与触屏体验，确认窄屏也能清晰展示所有待办。'
+    await dialog.getByLabel('记忆内容').fill(edited)
+    await dialog.locator('button[type=submit]').click()
+    await dialog.waitFor({ state: 'hidden' })
+    await page.locator('.memory').getByText(edited).waitFor()
+    await capture(page, 'memory-' + tag)
+    const memory = (await snapshot()).memories.find((m) => m.projectId === projectId)!
+    assert.deepEqual([memory.kind, memory.text, memory.pinned, memory.version], ['decision', edited, 1, 2])
+    await page.close()
+  }
+  assert.deepEqual(errors, [])
+  console.log('事项正文、附件、列表和看板待办、记忆筛选与编辑、桌面和手机布局通过')
+} finally {
+  await browser?.close()
+  await app.close()
+  auth.close()
+  rmSync(home, { recursive: true, force: true })
+}

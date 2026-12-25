@@ -10,16 +10,15 @@ import {
   SquareTerminal,
   Trash2,
 } from 'lucide-react'
-import type { Run, RunEvent, Status } from '../server/contracts'
+import type { Run, RunEvent } from '../server/contracts'
 import { Chat } from './pages'
+import { IssueEditor } from './IssueEditor'
 import { MessageAttachments } from './ChatAttachments'
-import { useUI, go, Modal, date, colors, statuses, runStates, Empty } from './common'
+import { useUI, go, Modal, date, colors, runStates, Empty, issueKeywords } from './common'
 import type { Popup } from './common'
 import { api, url } from './ui'
-const localDate = (time?: number | null) =>
-  time ? new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
 export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
-  const { data, open, notify, save, refresh, express } = useUI()
+  const { data, open, notify, save, refresh } = useUI()
   const { type, id } = popup
   const issue = data.issues.find((i) => i.id === id)
   const memory = data.memories.find((i) => i.id === id)
@@ -83,7 +82,6 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
     e.preventDefault()
     const field = (key: string) => String(values.get(key) || '').trim()
     const values = new FormData(e.currentTarget)
-    const dueAt = field('dueAt') ? new Date(field('dueAt')).getTime() : null
     setBusy(true)
     try {
       if (type === 'project') {
@@ -99,6 +97,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
         go('projects/' + p.id)
         notify(id ? '项目已更新' : '项目已创建')
       } else if (type === 'dispatch') {
+        if (field('goal').length > 10000) throw Error('任务目标过长，请删减至 10000 字以内。')
         const run = await api<{ id: string }>('/runs', {
           issueId: id,
           repoId: field('repoId'),
@@ -116,27 +115,17 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
               .replace(/\.git$|\/$/, ''),
             path: field('path'),
           })
-        if (type === 'issue')
-          await api(id ? '/issues/update' : '/issues', {
-            id,
-            projectId: pid,
-            title: field('title'),
-            status: field('status'),
-            dueAt,
-            prUrl: field('prUrl') || null,
-          })
         if (type === 'memory')
           await api('/memories', {
             id,
             projectId: pid,
-            kind: field('kind'),
+            kind: memory?.kind ?? field('kind'),
             text: field('text'),
             pinned: values.has('pinned'),
           })
         await refresh()
         close()
         notify('已保存')
-        if (type === 'issue' && field('status') === 'done') express('celebrate')
       }
     } catch (e) {
       notify((e as Error).message)
@@ -286,8 +275,20 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           </label>
           <label>
             任务目标
-            <textarea name="goal" className="field" defaultValue={issue.title} required />
+            <textarea
+              name="goal"
+              className="field"
+              defaultValue={[
+                issue.title,
+                issue.body,
+                issue.todos?.map((t) => (t.done ? '- [x] ' : '- [ ] ') + t.title).join('\n'),
+              ]
+                .filter(Boolean)
+                .join('\n\n')}
+              required
+            />
           </label>
+          {!!issue.attachments?.length && <small>事项附件仅保存在本机，不会随任务发送。</small>}
           <label>
             验收标准
             <textarea
@@ -309,156 +310,125 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           新建项目
         </button>,
       )
-    const isIssue = type === 'issue'
-    return wrap(
-      isIssue ? (id ? '事项详情' : '添加事项') : id ? '记忆详情' : '新增记忆',
-      <form className="form" onSubmit={submit}>
-        {chooseProject}
-        {isIssue ? (
-          <>
-            <label>
-              事项
-              <textarea
-                name="title"
-                className="field"
-                placeholder="需要跟进什么？"
-                defaultValue={issue?.title}
-                maxLength={2000}
-                required
-              />
-            </label>
-            <div className="fields">
-              <label>
-                状态
-                <select name="status" className="field" defaultValue={issue?.status || 'inbox'}>
-                  {(Object.keys(statuses) as Status[]).map((s) => (
-                    <option key={s} value={s}>
-                      {statuses[s]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                截止时间
-                <input
-                  name="dueAt"
-                  type="datetime-local"
-                  className="field"
-                  defaultValue={localDate(issue?.dueAt)}
-                />
-              </label>
-            </div>
-            {issue && (
-              <label>
-                关联 PR
-                <input
-                  name="prUrl"
-                  type="url"
-                  className="field"
-                  placeholder="https://github.com/owner/repo/pull/123"
-                  defaultValue={issue.prUrl || ''}
-                />
-              </label>
-            )}
-            {evidence && (
-              <div className="evidence">
-                <b>{evidence.detail}</b>
-                <p>{evidence.evidence}</p>
-                <button
-                  className="textBtn"
-                  type="button"
-                  onClick={async () => {
-                    if (await save('/suggestions/dismiss', { id: evidence.id }, '已忽略此建议')) close()
-                  }}
-                >
-                  忽略此建议
-                </button>
-              </div>
-            )}
-            {relevant.map((r) => (
+    const source = message && (
+      <div className="evidence">
+        来源 · {date(message.createdAt, true)}
+        {message.text && <p>{message.text}</p>}
+        <MessageAttachments files={message.attachments} />
+      </div>
+    )
+    if (type === 'issue')
+      return wrap(
+        id ? '事项详情' : '添加事项',
+        <IssueEditor issue={issue} project={chooseProject} projectId={pid}>
+          {evidence && (
+            <div className="evidence">
+              <b>{evidence.detail}</b>
+              <p>{evidence.evidence}</p>
               <button
-                className="btn"
+                className="textBtn"
                 type="button"
-                key={r.id}
-                onClick={() => open({ type: 'run', id: r.id })}
+                onClick={async () => {
+                  if (await save('/suggestions/dismiss', { id: evidence.id }, '已忽略此建议')) close()
+                }}
               >
-                <SquareTerminal size={16} />
-                Codex · {runStates[r.status]}
-                <ArrowRight size={15} />
+                忽略此建议
               </button>
-            ))}
-            {issue && (
-              <div className="toolbar">
-                <button type="button" className="btn" onClick={() => open({ type: 'dispatch', id })}>
-                  交给 Codex
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={async () => {
-                    if (
-                      await save(
-                        '/issues/update',
-                        { id, snoozeUntil: issue.snoozeUntil ? null : Date.now() + 86400000 },
-                        '已更新提醒',
-                      )
-                    )
-                      close()
-                  }}
-                >
-                  {issue.snoozeUntil ? '恢复提醒' : '暂缓一天'}
-                </button>
-              </div>
-            )}
-          </>
-        ) : (
-          <>
-            <label>
-              记忆内容
-              <textarea className="field" name="text" rows={5} defaultValue={memory?.text} required />
-            </label>
-            <label>
-              类型
-              <select className="field" name="kind" defaultValue={memory?.kind || 'note'} disabled={!!id}>
-                <option value="note">笔记</option>
-                <option value="fact">事实</option>
-                <option value="decision">决策</option>
-                {memory?.kind === 'summary' && <option value="summary">摘要</option>}
-              </select>
-            </label>
-            <label className="checkbox">
-              <input name="pinned" type="checkbox" defaultChecked={!!memory?.pinned} />
-              置顶并优先检索
-            </label>
-            {memory && (
+            </div>
+          )}
+          {relevant.map((r) => (
+            <button
+              className="btn"
+              type="button"
+              key={r.id}
+              onClick={() => open({ type: 'run', id: r.id })}
+            >
+              <SquareTerminal size={16} />
+              Codex · {runStates[r.status]}
+              <ArrowRight size={15} />
+            </button>
+          ))}
+          {issue && (
+            <div className="toolbar">
+              <button type="button" className="btn" onClick={() => open({ type: 'dispatch', id })}>
+                交给 Codex
+              </button>
               <button
                 type="button"
-                className="textBtn danger"
+                className="btn"
                 onClick={async () => {
                   if (
-                    confirm(
-                      '遗忘后会移除该记忆、相关原话、未派工的关联事项和衍生摘要。已有执行记录保留。确定遗忘？',
-                    ) &&
-                    (await save('/memories/forget', { id }, '已遗忘'))
+                    await save(
+                      '/issues/update',
+                      { id, snoozeUntil: issue.snoozeUntil ? null : Date.now() + 86400000 },
+                      '已更新提醒',
+                    )
                   )
                     close()
                 }}
               >
-                <Trash2 />
-                遗忘这条记忆
+                {issue.snoozeUntil ? '恢复提醒' : '暂缓一天'}
               </button>
-            )}
-          </>
+            </div>
+          )}
+
+          {source}
+        </IssueEditor>,
+        true,
+      )
+    return wrap(
+      id ? '记忆详情' : '新增记忆',
+      <form className="form memoryEditor" onSubmit={submit}>
+        <label>
+          记忆内容
+          <textarea
+            className="field"
+            name="text"
+            rows={7}
+            maxLength={10000}
+            defaultValue={memory?.text}
+            required
+          />
+        </label>
+        <div className="fields">
+          {chooseProject}
+          <label>
+            类型
+            <select className="field" name="kind" defaultValue={memory?.kind || 'note'} disabled={!!id}>
+              <option value="note">笔记</option>
+              <option value="fact">事实</option>
+              <option value="decision">决策</option>
+              {memory?.kind === 'summary' && <option value="summary">摘要</option>}
+            </select>
+          </label>
+        </div>
+        <label className="checkbox">
+          <input name="pinned" type="checkbox" defaultChecked={!!memory?.pinned} />
+          置顶并优先检索
+        </label>
+        {memory && (
+          <button
+            type="button"
+            className="textBtn danger"
+            onClick={async () => {
+              if (
+                confirm(
+                  '遗忘后会移除该记忆、相关原话、未派工的关联事项和衍生摘要。已有执行记录保留。确定遗忘？',
+                ) &&
+                (await save('/memories/forget', { id }, '已遗忘'))
+              )
+                close()
+            }}
+          >
+            <Trash2 />
+            遗忘这条记忆
+          </button>
         )}
-        {message && (
-          <div className="evidence">
-            来源 · {date(message.createdAt, true)}
-            {message.text && <p>{message.text}</p>}
-            <MessageAttachments files={message.attachments} />
-          </div>
-        )}
+
+        {source}
         {ok(id ? '保存' : '添加')}
       </form>,
+      true,
     )
   }
   if (type === 'run' && id) return wrap('Codex 任务', <RunModal id={id} />, true)
@@ -488,7 +458,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           )}
       </>,
     )
-  const results = [
+  const results: { name: string; terms?: string; group: string; click: () => void }[] = [
     ...data.projects.map((p) => ({
       name: p.name,
       group: '项目',
@@ -499,6 +469,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
     })),
     ...data.issues.map((i) => ({
       name: i.title,
+      terms: issueKeywords(i),
       group: '事项',
       click: () => open({ type: 'issue', id: i.id }),
     })),
@@ -513,7 +484,9 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
       click: () => open({ type: 'quick', pid: m.projectId }),
     })),
   ]
-  const matches = results.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 30)
+  const matches = results
+    .filter((r) => (r.terms ?? r.name).toLowerCase().includes(q.trim().toLowerCase()))
+    .slice(0, 30)
   return wrap(
     '搜索工作台',
     <>

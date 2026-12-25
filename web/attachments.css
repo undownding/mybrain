@@ -1,7 +1,7 @@
 .composerActions .attachButton,
 .composer .attachButton {
   margin-left: -6px;
-  color: #50678d;
+  color: var(--secondary);
   border-radius: 50%;
 }
 .composerActions .attachButton {
@@ -11,7 +11,7 @@
 .fileDrop .today-chat-compose {
   outline: 2px dashed var(--blue);
   outline-offset: 2px;
-  background: #f4f7ff;
+  background: var(--accent-soft);
 }
 .fileDrop .composer textarea,
 .fileDrop .today-chat-compose textarea {
@@ -43,7 +43,7 @@
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: #ae3b43;
+  color: var(--red);
   margin-bottom: 4px;
 }
 .attachmentError button {
@@ -71,9 +71,9 @@
   width: 212px;
   padding: 7px 10px;
   border-radius: 12px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--line);
-  color: #33496e;
+  color: var(--secondary);
   text-align: left;
   font-size: 13px;
 }
@@ -112,7 +112,7 @@
   font-size: 11px;
 }
 .savedFile:hover {
-  border-color: #a8bcf4;
+  border-color: var(--focus);
   color: var(--blue);
 }
 .attachmentFrame {
@@ -126,14 +126,14 @@
   pointer-events: none;
 }
 .removeFile {
-  background: #f2f5fb;
-  color: #415371;
+  background: var(--soft);
+  color: var(--secondary);
   border-radius: 50%;
   flex: none;
   padding: 5px;
 }
 .removeFile:hover {
-  background: #e7ecf7;
+  background: var(--hover);
   color: var(--ink);
 }
 
@@ -155,7 +155,7 @@
   display: block;
   width: 100%;
   height: 100%;
-  background: #e9effb;
+  background: var(--hover);
   overflow: hidden;
   border-radius: 11px;
   cursor: zoom-in;
@@ -274,7 +274,7 @@ dialog.attachmentDialog::backdrop {
   gap: 5px;
 }
 .textBtn.memoButton.selected {
-  background: #edf2ff;
+  background: var(--wash);
 }
 .composerActions .memoButton {
   margin-inline: -5px;

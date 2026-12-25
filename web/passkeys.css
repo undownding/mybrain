@@ -77,7 +77,7 @@
 .revokeKey {
   padding: 13px 16px;
   margin-top: 10px;
-  background: #fff7f5;
+  background: var(--red-bg);
   border-radius: 12px;
 }
 .revokeKey .keyControls {

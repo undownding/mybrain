@@ -1,0 +1,126 @@
+:root {
+  color-scheme: light;
+  --bg: #f6f8fc;
+  --card: #fff;
+  --canvas: #fff;
+  --soft: #f3f6fb;
+  --hover: #ecf0f8;
+  --inset: #eaf0f7;
+  --line: #e4e8f0;
+  --strong-line: #d7dfed;
+  --control-line: #b4bfd4;
+  --ink: #1b263c;
+  --secondary: #4a5b74;
+  --muted: #65738b;
+  --faint: #76849c;
+  --blue: #365fdc;
+  --primary: #365fdc;
+  --primary-hover: #254fc6;
+  --focus: #97b3fa;
+  --wash: #edf2ff;
+  --message: #243a64;
+  --green: #11795e;
+  --green-bg: #e5f8f2;
+  --amber: #90600c;
+  --amber-bg: #fff5dd;
+  --red: #bb3846;
+  --red-bg: #fff0f0;
+  --purple: #8651c8;
+  --veil: #17284b47;
+  --accent-soft: #f6f9ff;
+  --accent-line: #d5e0fa;
+  --hero-ink: #1c3054;
+  --hero-sub: #526488;
+  --hero:
+    radial-gradient(ellipse at 76% 100%, #fff9, transparent 48%),
+    linear-gradient(115deg, #eef5ff 0%, #deebff 46%, #dcdeff 76%, #eee6ff);
+  --glint: linear-gradient(110deg, #647493 25%, #bfcff7 40%, #3258ce 56%, #647493 75%);
+  --login-bg:
+    radial-gradient(ellipse at 40% 24%, #e3ebff, transparent 60%), linear-gradient(160deg, #f6faff, #f3f2fe);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #10141e;
+  --card: #191f2c;
+  --canvas: #131824;
+  --soft: #202838;
+  --hover: #29344a;
+  --inset: #101622;
+  --line: #2c3547;
+  --strong-line: #3a475e;
+  --control-line: #637593;
+  --ink: #e8edf7;
+  --secondary: #c0cbdf;
+  --muted: #a3b0c8;
+  --faint: #96a6c2;
+  --blue: #99b5ff;
+  --primary: #4267d6;
+  --primary-hover: #5073da;
+  --focus: #789ef6;
+  --wash: #253656;
+  --message: #e1eaff;
+  --green: #64d8b0;
+  --green-bg: #173d38;
+  --amber: #f6c47a;
+  --amber-bg: #433424;
+  --red: #ff959c;
+  --red-bg: #47272f;
+  --purple: #cca0ff;
+  --veil: #020612aa;
+  --accent-soft: #1c293f;
+  --accent-line: #344d78;
+  --hero-ink: #f4f6ff;
+  --hero-sub: #c4cfee;
+  --hero:
+    radial-gradient(ellipse at 79% 92%, #607bc472, transparent 46%),
+    linear-gradient(114deg, #1a2946, #243762 49%, #383866 82%, #3d345e);
+  --glint: linear-gradient(110deg, #9bacca 25%, #e6eeff 40%, #91afff 56%, #9bacca 75%);
+  --login-bg:
+    radial-gradient(ellipse at 40% 24%, #203251, transparent 64%), linear-gradient(160deg, #101827, #181929);
+}
+
+[data-theme='dark'] .hero .view {
+  opacity: 0.22;
+}
+[data-theme='dark'] .projectIcon svg {
+  filter: brightness(1.4) saturate(0.85);
+}
+[data-theme='dark'] .toast {
+  background: #344360;
+  box-shadow: 0 6px 20px #060b155c;
+}
+[data-theme='dark'] dialog {
+  box-shadow: 0 16px 70px #03081385;
+}
+.sideSettings {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.sideSettings a {
+  flex: 1;
+}
+.extensions .themePicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.extensions .themePicker h3 {
+  margin: 0;
+}
+.themePicker .seg button {
+  white-space: nowrap;
+  min-height: 34px;
+  justify-content: center;
+}
+@media (max-width: 540px) {
+  .themePicker .seg {
+    width: 100%;
+  }
+  .themePicker .seg button {
+    flex: auto;
+    padding-inline: 5px;
+  }
+}

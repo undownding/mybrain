@@ -10,7 +10,7 @@ pnpm backup
 
 | 文件 | 用途 |
 |---|---|
-| `work/backups/*.mbkp` | 加密快照，含 SQLite 数据、相簿原图和缩略图 |
+| `work/backups/*.mbkp` | 加密快照，含 SQLite 数据（包括事项正文、清单和附件）、相簿原图和缩略图 |
 | `work/credentials/backup.key` | 首次备份自动生成的独立备份密钥，需另存于安全位置 |
 | `work/forgotten.jsonl` | 持续更新的遗忘清单，恢复时须提供最新副本，包括合法的空文件 |
 

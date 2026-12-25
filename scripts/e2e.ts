@@ -64,6 +64,34 @@ async function fits(page: Page, label: string) {
   assert.ok(width <= screen + 1, label + ' 横向溢出 ' + width + ' > ' + screen)
 }
 
+async function checkAppearance(page: Page, phone: boolean) {
+  const themed = (theme: string) =>
+    page.waitForFunction((value) => document.documentElement.dataset.theme === value, theme)
+  await themed('dark')
+  await openNavigation(page)
+  await page.getByRole('button', { name: '切换到浅色模式' }).click()
+  await themed('light')
+  await page.reload()
+  await page.locator('.today').waitFor()
+  await themed('light')
+  await navigate(page, 'settings')
+  const picker = page.getByRole('group', { name: '外观模式' })
+  await picker.getByRole('button', { name: '深色' }).click()
+  await page.emulateMedia({ colorScheme: 'light' })
+  await themed('dark')
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark')
+  assert.equal(await page.locator('meta[name="theme-color"]').getAttribute('content'), '#10141e')
+  await fits(page, '外观设置')
+  await picker.getByRole('button', { name: '跟随系统' }).click()
+  await themed('light')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await themed('dark')
+  if (!phone) await page.emulateMedia({ colorScheme: 'light' })
+  await themed(phone ? 'dark' : 'light')
+  await navigate(page, 'today')
+  await page.locator('.today').waitFor()
+}
+
 async function todayLayout(page: Page, phone: boolean) {
   const input = page.getByLabel('今日消息', { exact: true })
   await input.waitFor()
@@ -108,7 +136,14 @@ async function companion(page: Page, mobile: boolean) {
     await page.waitForFunction(
       () => !!document.querySelector<HTMLImageElement>('.hero .pet img')?.naturalWidth,
     )
+    assert.equal(await pet.locator('canvas, video').count(), 0, '减少动态时只显示静态表情')
   }
+  const surface =
+    animation &&
+    !mobile &&
+    (await page.evaluate(() => 'requestVideoFrameCallback' in HTMLVideoElement.prototype))
+      ? await pet.locator('canvas[data-ready="idle"]').elementHandle()
+      : null
   const first = await pet.boundingBox()
   const viewport = page.viewportSize()!
   assert.ok(first && first.width > 30 && first.height > 30)
@@ -123,6 +158,10 @@ async function companion(page: Page, mobile: boolean) {
     await page.waitForFunction(
       () => !!document.querySelector<HTMLVideoElement>('.hero video[data-mood="happy"]')?.videoWidth,
     )
+    if (surface) {
+      await pet.locator('canvas[data-ready="happy"]').waitFor()
+      assert.ok(await surface.evaluate((layer) => layer.isConnected), '切换表情时应保留同一绘制层')
+    }
   }
   const next = await pet.boundingBox()
   assert.ok(
@@ -281,6 +320,7 @@ async function exercise(browser: Browser, phone: boolean) {
   const context = await browser.newContext({
     viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
     locale: 'zh-CN',
+    colorScheme: 'dark',
     isMobile: phone,
     hasTouch: phone,
     reducedMotion: phone ? 'reduce' : 'no-preference',
@@ -291,6 +331,7 @@ async function exercise(browser: Browser, phone: boolean) {
   page.setDefaultTimeout(10_000)
   try {
     await connect(page)
+    await checkAppearance(page, phone)
     await companion(page, phone)
     await fits(page, '今日')
     await todayLayout(page, phone)

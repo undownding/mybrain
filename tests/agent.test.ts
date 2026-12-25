@@ -1,11 +1,25 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, mkdirSync } from 'node:fs'
+import {
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  realpathSync,
+  existsSync,
+  rmSync,
+  statSync,
+  mkdirSync,
+  symlinkSync,
+  unlinkSync,
+  copyFileSync,
+} from 'node:fs'
+import TOML from '@iarna/toml'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SignJWT, generateKeyPair, exportJWK } from 'jose'
 import { chat, connected, discard, execute } from '../server/agent.ts'
+import { codexTurn } from '../server/agent-codex.ts'
 import { beginLogin, logout, accessToken } from '../server/agent-auth.ts'
 import { defaults, openSpace } from '../server/db.ts'
 import type { AgentRequest, Repo, Run, Space } from '../server/contracts.ts'
@@ -548,15 +562,42 @@ function setupRepo() {
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
   writeFileSync(join(repo.path, 'tracked.txt'), 'dirty')
 }
+it('distinguishes missing launchers from failed command sandboxes before starting a turn', async () => {
+  const req = agentRequest()
+  mkdirSync(repo.path)
+  vi.stubEnv('PATH', '.:' + root)
+  writeFileSync(join(repo.path, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  const start = () => codexTurn(req, repo.path, key, 'test')
+  await expect(start()).rejects.toThrow('Worker 找不到可执行的 Codex')
+  if (process.platform !== 'linux') return
+  writeFileSync(
+    join(root, 'codex'),
+    `#!/bin/sh
+if [ "$1" = sandbox ] && [ -z "$ACCESS_TOKEN" ]; then
+  echo ok > checked
+fi
+exit 1
+`,
+    { mode: 0o700 },
+  )
+  await expect(start()).rejects.toThrow('命令沙箱自检失败')
+  expect(readFileSync(join(repo.path, 'checked'), 'utf8')).toBe('ok\n')
+  expect(req.event).not.toHaveBeenCalled()
+  expect(run.threadId).toBeNull()
+})
+
 it('starts, approves, resumes and discards only an isolated checkout with staged + new file preview', async () => {
   setupRepo()
-  const cli = join(root, 'codex')
+  const cli = join(root, 'release-1')
+  const launcher = join(root, 'codex')
+  symlinkSync(cli, launcher)
   writeFileSync(
     cli,
     '#!' +
       process.execPath +
       '\n' +
       `
+if(process.argv[2]==='sandbox')process.exit(process.env.ACCESS_TOKEN ? 1 : 0)
 const fs=require('node:fs'), lines=require('node:readline').createInterface({input:process.stdin})
 const send=msg=>console.log(JSON.stringify(msg))
 const threadId='thread',turnId='turn'
@@ -592,8 +633,24 @@ lines.on('line',line=>{
   expect(req.approve).toHaveBeenCalledTimes(1)
   expect(run.threadId).toBe('thread')
   expect(readFileSync(join(repo.path, 'tracked.txt'), 'utf8')).toBe('dirty')
-  expect(readFileSync(join(ctx.dir, 'codex', run.id, 'config.toml'), 'utf8')).not.toContain(key)
+  const config = () => readFileSync(join(ctx.dir, 'codex', run.id, 'config.toml'), 'utf8')
+  const permissions = () => {
+    const parsed = TOML.parse(config()) as {
+      permissions: { mybrain: { filesystem: Record<string, unknown> } }
+    }
+    return parsed.permissions.mybrain.filesystem
+  }
+  expect(config()).not.toContain(key)
+  expect(permissions()[cli]).toBe('read')
+  expect(permissions()[launcher]).toBeUndefined()
+  expect(permissions()[root]).toBeUndefined()
+  const updated = join(root, 'release-2')
+  copyFileSync(cli, updated)
+  unlinkSync(launcher)
+  symlinkSync(updated, launcher)
   expect((await execute(req)).diff).toContain('after')
+  expect(permissions()[updated]).toBe('read')
+  expect(permissions()[cli]).toBeUndefined()
   await expect(discard(ctx, repo, { ...run, worktree: repo.path })).rejects.toThrow(/拒绝/)
   await discard(ctx, repo, run)
   expect(existsSync(run.worktree!)).toBe(false)
@@ -601,13 +658,25 @@ lines.on('line',line=>{
 })
 
 // Optional compatibility check for the real Linux Codex CLI. No cloud model is
-// involved. A local server verifies the wire format and returns one static turn.
+// involved. A local server requests a real command, then finishes the turn.
 if (process.env.MYBRAIN_TEST_CODEX === '1')
   it('uses the installed Codex CLI with a loopback-only Responses fixture', async () => {
     const { createServer } = await import('node:http')
     const { once } = await import('node:events')
     setupRepo()
-    const cli = execFileSync('which', ['codex'], { encoding: 'utf8' }).trim()
+    // Keep the real CLI on PATH so the test exercises symlink resolution and
+    // the same executable that bubblewrap will launch inside the sandbox.
+    const auth: { readonly api: string } = await import('../server/agent-auth.ts')
+    const endpoint = vi.spyOn(auth, 'api', 'get')
+    writeFileSync(join(ctx.dir, 'private.txt'), 'private fixture')
+    const pnpm = join(dirname(process.execPath), 'pnpm')
+    const cmd = [
+      'test -z "${ACCESS_TOKEN+x}"',
+      'test ! -r ../../private.txt',
+      'node --version',
+      ...(existsSync(pnpm) && basename(realpathSync(pnpm)) === 'pnpm' ? ['pnpm --version'] : []),
+      'cat tracked.txt >> sandbox.txt',
+    ].join(' && ')
     const calls: { auth: string | undefined; body: Record<string, unknown> }[] = []
     const http = createServer(async (req, res) => {
       if (req.url !== '/v1/responses') {
@@ -618,29 +687,54 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       for await (const bytes of req) json += bytes.toString()
       calls.push({ auth: req.headers.authorization, body: JSON.parse(json) })
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      const output = {
-        type: 'message',
-        id: 'msg_1',
-        role: 'assistant',
-        status: 'completed',
-        content: [{ type: 'output_text', text: 'local fixture', annotations: [] }],
-      }
+      const n = calls.length
+      const output =
+        n % 2
+          ? {
+              type: 'function_call',
+              id: 'fc_' + n,
+              call_id: 'call_' + n,
+              name: 'exec_command',
+              arguments: JSON.stringify({ cmd }),
+              status: 'completed',
+            }
+          : {
+              type: 'message',
+              id: 'msg_' + n,
+              role: 'assistant',
+              status: 'completed',
+              content: [{ type: 'output_text', text: 'local fixture', annotations: [] }],
+            }
       const events = [
-        { type: 'response.created', response: { id: 'resp_1', status: 'in_progress' } },
+        { type: 'response.created', response: { id: 'resp_' + n, status: 'in_progress' } },
         {
           type: 'response.output_item.added',
           output_index: 0,
-          item: { ...output, status: 'in_progress', content: [] },
+          item: {
+            ...output,
+            status: 'in_progress',
+            ...(output.arguments ? { arguments: '' } : { content: [] }),
+          },
         },
-        {
-          type: 'response.output_text.delta',
-          item_id: 'msg_1',
-          output_index: 0,
-          content_index: 0,
-          delta: 'local fixture',
-        },
+        output.arguments
+          ? {
+              type: 'response.function_call_arguments.delta',
+              item_id: output.id,
+              output_index: 0,
+              delta: output.arguments,
+            }
+          : {
+              type: 'response.output_text.delta',
+              item_id: output.id,
+              output_index: 0,
+              content_index: 0,
+              delta: 'local fixture',
+            },
         { type: 'response.output_item.done', output_index: 0, item: output },
-        { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [output] } },
+        {
+          type: 'response.completed',
+          response: { id: 'resp_' + n, status: 'completed', output: [output] },
+        },
       ]
       for (const item of events)
         res.write('event: ' + item.type + '\ndata: ' + JSON.stringify(item) + '\n\n')
@@ -650,24 +744,22 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     try {
       const addr = http.address()
       if (!addr || typeof addr === 'string') throw Error()
-      const url = 'http://127.0.0.1:' + addr.port + '/v1'
-      if (!/^\/[\w./-]+$/.test(cli)) throw Error('Unrecognized codex path')
-      const wrapper =
-        '#!/bin/sh\nexec "' +
-        cli +
-        '" "$@" -c \'model_providers.openai_chatgpt_plan.base_url="' +
-        url +
-        '"\'\n'
-      writeFileSync(join(root, 'codex'), wrapper, { mode: 0o700 })
-      vi.stubEnv('PATH', root + ':' + process.env.PATH)
+      const url = `http://127.0.0.1:${addr.port}/v1`
+      endpoint.mockReturnValue(url)
+      expect(auth.api).toBe(url)
       const req = agentRequest()
+      req.approve = vi.fn(async () => false)
       const skills = join(ctx.dir, 'skills', 'fixture')
       mkdirSync(skills, { recursive: true })
       const path = join(skills, 'SKILL.md')
       writeFileSync(path, '---\nname: fixture\ndescription: local-skill-fixture\n---\nLocal test.')
       req.settings.skills = [{ path, projectId: run.projectId, enabled: true }]
       req.signal = AbortSignal.timeout(20_000)
-      expect((await execute(req)).summary).toBe('local fixture')
+      const response = await execute(req)
+      expect(response.summary).toBe('local fixture')
+      expect(req.event).toHaveBeenCalledWith('command', expect.stringContaining('退出码 0'))
+      expect(response.diff).toContain('+before')
+      expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('before')
       expect(calls[0].auth).toBe('Bearer ' + key)
       expect(calls[0].body).toMatchObject({ store: false, stream: true })
       for (const type of [
@@ -680,9 +772,15 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       ])
         expect(calls[0].body.tools).not.toContainEqual(expect.objectContaining({ type }))
       expect(JSON.stringify(calls[0].body).includes('local-skill-fixture')).toBe(true)
+      const threadId = run.threadId
+      expect(threadId).toBeTruthy()
       expect((await execute(req)).summary).toBe('local fixture')
+      expect(run.threadId).toBe(threadId)
+      expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebefore')
+      expect(req.approve).not.toHaveBeenCalled()
       await discard(ctx, repo, run)
     } finally {
+      endpoint.mockRestore()
       http.closeAllConnections()
       http.close()
     }

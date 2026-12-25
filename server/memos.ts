@@ -3,6 +3,7 @@ import type { Space, Issue, Project, ChatAttachment } from './contracts.ts'
 import { all, one, tx, write } from './db.ts'
 import { lookup } from './tasks.ts'
 import { withAttachments } from './chat-attachments.ts'
+import { saveIssueText } from './issue-details.ts'
 
 export type MemoReceipt = { projectId: string; projectName: string; issueId: string; memoryId: string }
 export type MemoDraft = { text: string; attachments?: ChatAttachment[] }
@@ -19,26 +20,29 @@ export type TodayNote = {
 
 export function insertIssue(
   ctx: Space,
-  info: Pick<Issue, 'projectId' | 'title' | 'status'> & { dueAt?: number | null },
+  info: Pick<Issue, 'projectId' | 'title' | 'status' | 'body' | 'todos'> & { dueAt?: number | null },
   sourceId: string | null = null,
 ) {
-  lookup(ctx, 'projects', info.projectId)
-  const key = randomUUID(),
-    now = Date.now()
-  write(
-    ctx,
-    'INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
-    key,
-    info.projectId,
-    info.title,
-    info.status,
-    sourceId,
-    now,
-    now,
-    info.dueAt ?? null,
-  )
-  write(ctx, 'UPDATE projects SET updatedAt=? WHERE id=?', now, info.projectId)
-  return key
+  return tx(ctx, () => {
+    lookup(ctx, 'projects', info.projectId)
+    const key = randomUUID(),
+      now = Date.now()
+    write(
+      ctx,
+      'INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
+      key,
+      info.projectId,
+      info.title,
+      info.status,
+      sourceId,
+      now,
+      now,
+      info.dueAt ?? null,
+    )
+    saveIssueText(ctx, key, info)
+    write(ctx, 'UPDATE projects SET updatedAt=? WHERE id=?', now, info.projectId)
+    return key
+  })
 }
 export function insertMessage(ctx: Space, project: string, role: string, text: string, mood?: string) {
   const key = randomUUID()

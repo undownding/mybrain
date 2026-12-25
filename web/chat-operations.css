@@ -16,13 +16,13 @@
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
-  background: #f9faff;
-  border: 1px solid #e1e6f3;
+  background: var(--accent-soft);
+  border: 1px solid var(--line);
   border-radius: 14px;
 }
 .chatOperation[data-state='pending'] {
-  background: linear-gradient(135deg, #f6f9ff 0%, #fff 80%);
-  border-color: #d2def6;
+  background: linear-gradient(135deg, var(--accent-soft) 0%, var(--card) 80%);
+  border-color: var(--accent-line);
   box-shadow: 0 3px 12px #2d51a50a;
 }
 .operationHead {
@@ -40,16 +40,16 @@
   gap: 4px;
   font-size: 12px;
   white-space: nowrap;
-  color: #64748b;
+  color: var(--muted);
 }
 .chatOperation:is([data-state='pending'], [data-state='running']) .operationHead span {
   color: var(--blue);
 }
 .chatOperation[data-state='applied'] .operationHead span {
-  color: #087960;
+  color: var(--green);
 }
 .chatOperation p {
-  color: #4a5b74;
+  color: var(--secondary);
   margin-top: 6px;
   white-space: pre-wrap;
 }
@@ -59,7 +59,7 @@
 }
 .chatOperation[data-state='failed'] :is(.operationHead span, .operationResult),
 .chatOperation .operationError {
-  color: #b53a43;
+  color: var(--red);
 }
 .operationActions {
   display: flex;

@@ -30,6 +30,7 @@ import { Today, Projects, ProjectPage, Tasks, MemoryPage, Runs } from './pages'
 import { Popups } from './popups'
 import './style.css'
 import { LoginPasskey } from './Passkeys'
+import { ThemeToggle } from './theme'
 
 const pages = [
   ['today', '今日', CalendarDays],
@@ -75,7 +76,10 @@ function Pair({ paired }: { paired: () => void }) {
           }
         }}
       >
-        <Logo />
+        <div className="split">
+          <Logo />
+          <ThemeToggle />
+        </div>
         <h1>登录你的工作台</h1>
         <LoginPasskey busy={busy} setBusy={setBusy} paired={paired} onError={setError} />
         <p className="muted">
@@ -326,10 +330,13 @@ function App() {
             )}
           </div>
           <div className="bottom">
-            <a className={page === 'settings' ? 'active' : ''} href="#settings">
-              <Settings2 />
-              设置
-            </a>
+            <section className="sideSettings">
+              <a className={page === 'settings' ? 'active' : ''} href="#settings">
+                <Settings2 />
+                设置
+              </a>
+              <ThemeToggle />
+            </section>
             <div>
               <span className="avatar">
                 <UserRound size={17} />

@@ -10,7 +10,7 @@ import { invalid } from './ext-policy.ts'
 import { assertNoCredential, hasCredential } from './chat-safety.ts'
 import { extractAttachmentText } from './attachment-text.ts'
 
-// Only the two JSON chat routes need extra headroom for base64 encoding.
+// Upload routes need extra headroom for base64 encoding.
 export const chatBodyLimit = Math.ceil(maxAttachmentBytes / 3) * 4 + 256 * 1024
 const textBudget = 60_000
 const documentTypes = new Map([
@@ -284,7 +284,9 @@ export function registerAttachments(app: FastifyInstance, resolve: (r: FastifyRe
     const field = thumb ? 'thumb' : view ? 'preview' : 'original'
     const row = one<{ name: string; bytes: Uint8Array | null }>(
       ctx,
-      'SELECT name,' + field + ' AS bytes FROM chat_attachments WHERE id=?',
+      `SELECT name,${field} AS bytes FROM chat_attachments WHERE id=?
+      UNION ALL SELECT name,${field} AS bytes FROM issue_attachments WHERE id=?`,
+      id,
       id,
     )
     if (!row?.bytes) invalid('附件不存在或没有可用预览。', 404)

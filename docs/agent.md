@@ -34,11 +34,14 @@
 | 单次提醒                                          | `list_reminders`                                            | `create_reminder`、`reschedule_reminder`、`cancel_reminder` |
 | 已分享附件                                        | `list_attachments`、`read_attachment`                       | 附件随任务转交时核对 `dispatch_task` 的资料清单             |
 | Codex 派工、审批和验收                            | `list_runs`、`get_run`                                      | `dispatch_task`、`run_action`                               |
+| [本机 MyBrain 部署](self-deploy.md)               | `get_self_deployment`                                       | `rebuild_and_deploy_self`                                   |
 | [设置与版本](extensions.md#设置和撤销)            | `get_settings`                                              | `update_settings`、`review_settings`、`revert_settings`     |
 | [Skills 和 MCP](extensions.md#添加-skills-和-mcp) | `list_extensions`、`read_skill`                             | `update_access`、`call_mcp`                                 |
 | [相簿和生图](extensions.md#图片与费用)            | `list_album`                                                | `save_image`、`generate_image`、`delete_image`              |
 
 创建项目、发现和导入仓库、跨项目分组及全局 Dream 请在今日对话进行。更改晨报、时区等基本设置会影响整个工作台。项目对话中只能调整本项目的 Skill 和 MCP 授权。
+
+白龙可以查阅事项正文和清单、提议修改或勾选待办。事项附件始终留在本机，不属于已分享的聊天附件。部署工具只在今日和绑定了本机 MyBrain 源码的项目内使用。每次部署均须单独点击确认。
 
 ### 直接记录和确认
 
@@ -57,6 +60,8 @@
 ## 授权和验收任务
 
 本机需安装 Git 和支持命名权限配置的 Codex CLI，Worker 的 PATH 能找到两者。验证用版本为 Codex 0.180.0。Linux 需要允许 Codex 创建 bubblewrap 沙箱。仅绑定自己信任的本地仓库根目录，推送前请审查工作区中可能包含的敏感文件。
+
+Worker 每次启动或继续任务时，都会从服务 PATH 的绝对目录解析 `codex`，给沙箱单独授予实际可执行文件的只读权限。Node 同目录下的单文件版 `pnpm` 也可用于任务，主机的依赖目录和包缓存不会随之共享。Linux 会先用任务权限运行 `/bin/true` 自检，失败时不会把任务发送给模型。若出现 `bwrap: execvp …/codex`，请确认服务 PATH 中的 `codex` 指向原生程序或其符号链接。修复后在「执行记录」打开原任务并点击「继续执行」。无需开放整个用户目录或关闭沙箱。
 
 1. 项目绑定本地 Git 仓库后，在对话中输入「让 Codex 修复……并运行测试」，在对话卡核对目标、仓库、原事项、验收条件和共享资料后确认。优先复用已有事项。需要新建时，卡片会说明。任务可引用已允许分享的文档摘录和去元数据的 WebP 预览。
 2. Worker 从当前提交创建独立的 detached worktree。主仓库中未提交的修改不会进入任务。每次执行使用独立的 Codex Home，持久保存线程编号。继续任务会重用工作树与线程。进程异常时请先核对现有状态。
@@ -77,4 +82,4 @@ git commit
 
 ## 验证
 
-`pnpm exec vitest run tests/agent.test.ts tests/chat-safety.test.ts tests/ops-*.test.ts` 使用临时仓库、模拟身份和隔离数据库。`pnpm e2e` 还会在浏览器中模拟授权拒绝、重试、跨回环域名返回和断开连接。额外运行 `MYBRAIN_TEST_CODEX=1 pnpm exec vitest run tests/agent.test.ts`，会启动真实 Codex CLI 并连接本机模拟 Responses 服务，检查权限配置、技能目录、首次对话和线程恢复。两组测试均不使用个人账户或真实额度。
+`pnpm exec vitest run tests/agent.test.ts tests/chat-safety.test.ts tests/ops-*.test.ts` 使用临时仓库、模拟身份和隔离数据库。`pnpm e2e` 还会在浏览器中模拟授权拒绝、重试、跨回环域名返回和断开连接。额外运行 `MYBRAIN_TEST_CODEX=1 pnpm exec vitest run tests/agent.test.ts`，会启动真实 Codex CLI 并连接本机模拟 Responses 服务，在首次执行和恢复线程时实际读写临时工作树，检查命令无法读取模拟令牌和工作树外的私有文件。两组测试均不使用个人账户或真实额度。

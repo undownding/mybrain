@@ -1,8 +1,11 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import tailwind from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [tailwind()],
+  // Task worktrees under .mybrain can contain other repositories' tests.
+  test: { include: ['tests/**/*.test.ts'] },
   build: {
     target: 'es2022',
     rolldownOptions: {

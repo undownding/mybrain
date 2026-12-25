@@ -75,7 +75,12 @@ export async function buildApp(root = rootDir, origin = process.env.MYBRAIN_ORIG
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, res) => {
     if (
       err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' &&
-      ['/api/:space/chat', '/api/:space/conversations'].includes(req.routeOptions.url || '')
+      [
+        '/api/:space/chat',
+        '/api/:space/conversations',
+        '/api/:space/issues',
+        '/api/:space/issues/update',
+      ].includes(req.routeOptions.url || '')
     )
       return res.code(413).send({ message: '消息过大，附件总大小不能超过 16 MiB。' })
     if (err.code === 'credential') return res.code(400).send({ code: err.code, message: err.message })

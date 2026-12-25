@@ -51,6 +51,8 @@ sudo ./scripts/configure-caddy.sh
 
 ## 3. 维护
 
+如果需要在对话内确认构建、重启并查询结果，请按[白龙部署指南](self-deploy.md)启用独立发布目录。启用后，源码仓库只提供已提交代码。在 `~/.local/opt/mybrain` 下维护当前运行版本的域名文件，使用原有 `MYBRAIN_HOME`。在源码目录重新运行安装脚本会把运行链接切回源码，升级时请使用白龙部署工具。
+
 ```bash
 ./scripts/pm2.sh ls
 journalctl --user -u mybrain-pm2.service -n 60

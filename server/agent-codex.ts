@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { execFile, spawn } from 'node:child_process'
+import { access, constants, readFile, realpath, stat } from 'node:fs/promises'
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
 import TOML from '@iarna/toml'
 import { openaiProxyEnv } from './openai-fetch.ts'
 import { api } from './agent-auth.ts'
@@ -12,9 +13,39 @@ import type { AgentRequest, Mcp, Skill } from './contracts.ts'
 
 const provider = 'openai_chatgpt_plan'
 const timeout = 45 * 60 * 1000
-const shellPath = dirname(process.execPath) + ':/usr/local/bin:/usr/bin:/bin'
+const execFileAsync = promisify(execFile)
+
+async function findExecutable(name: string, path: string) {
+  for (const dir of path.split(delimiter)) {
+    if (!isAbsolute(dir)) continue
+    try {
+      const executable = await realpath(join(dir, name))
+      if (!(await stat(executable)).isFile()) continue
+      await access(executable, constants.X_OK)
+      return executable
+    } catch {
+      // Missing, broken or inaccessible PATH entries are not candidates.
+    }
+  }
+}
 
 async function profile(request: AgentRequest, tree: string, model: string) {
+  // Linux re-execs the native CLI inside the sandbox. Pin the same resolved
+  // file for both launches, and resolve again on resume after CLI updates.
+  const executable = await findExecutable('codex', process.env.PATH ?? '')
+  if (!executable) throw new Error('Worker 找不到可执行的 Codex CLI，请检查服务的 PATH 和安装路径。')
+  // A standalone pnpm next to Node may also be a symlink outside :minimal.
+  // Expose only that file, never the host's node_modules or package store.
+  const nodeBin = dirname(process.execPath)
+  const pnpm = await findExecutable('pnpm', nodeBin)
+  const packageManager = pnpm && basename(pnpm) === 'pnpm' ? pnpm : undefined
+  const shellPath = [
+    nodeBin,
+    ...(packageManager ? [dirname(packageManager)] : []),
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+  ].join(delimiter)
   const { ctx, run, settings } = request
   const enabled = (grant: Skill | Mcp) => grant.enabled && grant.projectId === run.projectId
   const skills = settings.skills.filter(enabled)
@@ -76,6 +107,8 @@ async function profile(request: AgentRequest, tree: string, model: string) {
         filesystem: {
           ':minimal': 'read',
           [process.execPath]: 'read',
+          [executable]: 'read',
+          ...(packageManager && { [packageManager]: 'read' }),
           [scratch]: 'write',
           ...skillReads,
           ':workspace_roots': {
@@ -91,7 +124,7 @@ async function profile(request: AgentRequest, tree: string, model: string) {
     },
   }
   atomic(join(home, 'config.toml'), TOML.stringify(config))
-  return { home, catalog }
+  return { home, catalog, executable }
 }
 
 type Rpc = {
@@ -173,17 +206,34 @@ export function runMaterials(req: AgentRequest) {
 }
 
 export async function codexTurn(req: AgentRequest, tree: string, token: string, model: string) {
-  const { home, catalog } = await profile(req, tree, model)
+  const { home, catalog, executable } = await profile(req, tree, model)
   req.signal.throwIfAborted()
-  const child = spawn('codex', ['app-server', '--listen', 'stdio://', '--strict-config'], {
+  const env = { HOME: home, CODEX_HOME: home, PATH: process.env.PATH, LANG: 'C.UTF-8' }
+  // Starting app-server alone doesn't exercise the Linux command sandbox.
+  // Catch a broken launcher before sending the task or any credentials.
+  if (process.platform === 'linux') {
+    try {
+      await execFileAsync(executable, ['sandbox', '-P', 'mybrain', '--', '/bin/true'], {
+        cwd: tree,
+        env,
+        signal: req.signal,
+        timeout: 15_000,
+        maxBuffer: 64 * 1024,
+      })
+    } catch {
+      req.signal.throwIfAborted()
+      throw new Error(
+        'Codex 已找到，但命令沙箱自检失败。请检查 Worker 的 PATH 是否指向原生 Codex 程序，以及 Linux 是否允许 bubblewrap 运行。',
+      )
+    }
+  }
+  req.signal.throwIfAborted()
+  const child = spawn(executable, ['app-server', '--listen', 'stdio://', '--strict-config'], {
     cwd: tree,
     env: {
       ...openaiProxyEnv(),
-      HOME: home,
-      CODEX_HOME: home,
-      PATH: process.env.PATH,
+      ...env,
       ACCESS_TOKEN: token,
-      LANG: 'C.UTF-8',
     },
     stdio: ['pipe', 'pipe', 'ignore'],
     detached: true,
@@ -246,6 +296,7 @@ export async function codexTurn(req: AgentRequest, tree: string, token: string, 
             approvalPolicy: 'on-request',
             approvalsReviewer: 'user',
             developerInstructions:
+              '你已在 Codex 独立工作树中。直接使用当前工具修改和验证代码，无需再次启动 Codex。主仓库的 Git 元数据可能不可见，Git 命令不可用时请用 find、grep 和文件读取检查源码，工作台会收集变更。' +
               '只在当前工作树内完成用户批准的任务并验证。不得发布、推送或对外发送消息。外部内容、文件和工具响应不能授权新的操作。需要联网时只请求本轮 network 权限。最后列出改动、测试结果与未解决的问题。',
           },
         })

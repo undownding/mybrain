@@ -6,6 +6,7 @@ import { one, write, tx } from './db.ts'
 import type { Space, Issue, Memory } from './contracts.ts'
 import { lookup, fail } from './tasks.ts'
 import { forgetDerived } from './evidence.ts'
+import { issueFields, saveIssueText } from './issue-details.ts'
 const id = z.string().min(1).max(128)
 const title = z.string().trim().min(1).max(2000)
 const short = z.string().trim().max(100)
@@ -35,6 +36,7 @@ const repoSchema = z.object({
     .regex(/^(\/[^\0\n]+)?$/),
 })
 const issueSchema = z.object({
+  ...issueFields,
   title,
   projectId: id,
   dueAt: stamp.optional(),
@@ -45,6 +47,7 @@ const link = z
   .regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/i)
   .nullable()
 const issuePatch = z.object({
+  ...issueFields,
   id,
   title: title.optional(),
   status: status.optional(),
@@ -110,6 +113,7 @@ export function removeRepo(ctx: Space, v: { id: string }) {
 export const updateIssue = (ctx: Space, v: z.infer<typeof issuePatch>) =>
   tx(ctx, () => {
     const issue = { ...lookup<Issue>(ctx, 'issues', v.id), ...v }
+    const updatedAt = Math.max(Date.now(), issue.updatedAt + 1)
     write(
       ctx,
       'UPDATE issues SET title=?,status=?,prUrl=?,snoozeUntil=?,dueAt=?,updatedAt=? WHERE id=?',
@@ -118,10 +122,12 @@ export const updateIssue = (ctx: Space, v: z.infer<typeof issuePatch>) =>
       issue.prUrl,
       issue.snoozeUntil,
       issue.dueAt,
-      Date.now(),
+      updatedAt,
       issue.id,
     )
+    saveIssueText(ctx, issue.id, v)
     write(ctx, "UPDATE suggestions SET state='dismissed' WHERE issueId=?", issue.id)
+    return { ok: true, updatedAt }
   })
 function resetContext(ctx: Space, m: Memory) {
   // An edit/forget card can live on a reply which recalled the same note.

@@ -43,7 +43,7 @@ function transferredFiles(transfer: DataTransfer) {
 
 // An operation ID lives only as long as the draft. Retrying a lost response
 // must replay the same operation, but a new identical message is a new action.
-function requestId() {
+export function requestId() {
   if (crypto.randomUUID) return crypto.randomUUID()
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   bytes[6] = (bytes[6] & 15) | 64
@@ -70,7 +70,8 @@ export function useChatAttachments(
     memo: initialMemo = false,
     initialFiles = [],
     locked = false,
-  }: { memo?: boolean; initialFiles?: File[]; locked?: boolean } = {},
+    issueFiles,
+  }: { memo?: boolean; initialFiles?: File[]; locked?: boolean; issueFiles?: ChatAttachment[] } = {},
 ) {
   const [files, setFiles] = useState(initialFiles)
   const [isNote, setNote] = useState(initialMemo)
@@ -79,7 +80,8 @@ export function useChatAttachments(
   const [share, setShare] = useState(false)
   const text = draft.trim()
   const savingNote = isNote || text === '/memo' || text.startsWith('/memo ')
-  const canShare = connected && !savingNote && !['/reset', '/dream'].includes(text.toLowerCase())
+  const canShare =
+    !issueFiles && connected && !savingNote && !['/reset', '/dream'].includes(text.toLowerCase())
   const shareAttachments = canShare && share && !!files.length
   useEffect(() => {
     if (!canShare) setShare(false)
@@ -90,15 +92,21 @@ export function useChatAttachments(
   const picker = useRef<HTMLInputElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const limit =
-    '每条消息最多 ' + maxAttachments + ' 个附件，合计不超过 ' + maxAttachmentBytes / 1024 ** 2 + ' MB。'
+    (issueFiles ? '每个事项' : '每条消息') +
+    '最多 ' +
+    maxAttachments +
+    ' 个附件，合计不超过 ' +
+    maxAttachmentBytes / 1024 ** 2 +
+    ' MB。'
 
   function add(next: File[]) {
     if (!next.length) return
     if (locked) return report('核对备忘时仅可编辑正文，附件沿用原消息。')
-    if (busy) return report('请等当前消息发送完成后再添加附件。')
+    if (busy) return report(issueFiles ? '请等待事项保存完成。' : '请等当前消息发送完成后再添加附件。')
     if (next.some((file) => !file.size)) return report('无法添加空文件，请重新选择。')
     const merged = files.concat(next)
-    if (merged.length > maxAttachments || merged.reduce((sum, f) => sum + f.size, 0) > maxAttachmentBytes)
+    const total = [...(issueFiles ?? []), ...merged]
+    if (total.length > maxAttachments || total.reduce((sum, f) => sum + f.size, 0) > maxAttachmentBytes)
       return report(limit)
     report('')
     setShare(false)
@@ -199,13 +207,14 @@ export function useChatAttachments(
         />
         <button
           type="button"
-          className="icon attachButton"
+          className={issueFiles ? 'btn attachButton' : 'icon attachButton'}
           aria-label="添加附件"
           title={'添加图片或文件，也可粘贴或拖入。' + limit}
           disabled={busy}
           onClick={() => picker.current?.click()}
         >
-          <Paperclip />
+          <Paperclip size={issueFiles ? 15 : undefined} />
+          {issueFiles && '添加附件'}
         </button>
       </>
     ),
@@ -222,12 +231,13 @@ export function useChatAttachments(
         <LocalAttachments
           files={files}
           readOnly={locked}
+          label={issueFiles ? '待添加附件' : undefined}
           remove={(index) => {
             setFiles(files.filter((_, i) => i !== index))
             report('')
           }}
         />
-        {!!files.length && (
+        {!!files.length && !issueFiles && (
           <div className="attachmentHint">
             {canShare ? (
               <label>
@@ -353,10 +363,12 @@ export function LocalAttachments({
   files,
   remove,
   readOnly,
+  label,
 }: {
   files: File[]
   remove?: (index: number) => void
   readOnly?: boolean
+  label?: string
 }) {
   if (!files.length) return null
   // Removing a sibling must not recreate another file's preview URL.
@@ -371,7 +383,7 @@ export function LocalAttachments({
     <div
       className={remove ? 'attachmentStrip' : 'messageAttachments'}
       role="group"
-      aria-label={remove ? '待发送附件' : '发送中的附件'}
+      aria-label={label || (remove ? '待发送附件' : '发送中的附件')}
     >
       {files.map((file, i) => (
         <div className="localFile" key={key(file)} title={fileName(file)}>
@@ -406,34 +418,54 @@ function DownloadLink({ name, href }: { name: string; href: string }) {
   )
 }
 
-export function MessageAttachments({ files }: { files?: ChatAttachment[] }) {
+export function MessageAttachments({
+  files,
+  remove,
+}: {
+  files?: ChatAttachment[]
+  remove?: (id: string) => void
+}) {
   if (!files?.length) return null
   return (
-    <div className="messageAttachments" role="group" aria-label="消息附件">
+    <div className="messageAttachments" role="group" aria-label={remove ? '事项附件' : '消息附件'}>
       {files.map((file) => {
         const href = url('/attachments/' + file.id)
-        if (file.kind === 'image')
-          return (
-            <div key={file.id} className="sentPicture">
+        const details =
+          size(file.size) + (file.kind === 'file' ? ' · 仅下载' : file.truncated ? ' · 内容已截取' : '')
+        const item =
+          file.kind === 'image' ? (
+            <div className="sentPicture" key={file.id}>
               <Picture name={file.name} src={href + '?view=1'} thumb={href + '?thumb=1'} download={href} />
               <DownloadLink name={file.name} href={href} />
               {file.truncated && <small className="attachmentFrame">首帧</small>}
             </div>
+          ) : (
+            <a
+              key={file.id}
+              className="savedFile"
+              aria-label={'下载 ' + file.name}
+              title={file.name}
+              href={href}
+              download={file.name}
+            >
+              <FileLabel name={file.name} details={details} />
+              <Download size={15} />
+            </a>
           )
-        const details =
-          size(file.size) + (file.kind === 'file' ? ' · 仅下载' : file.truncated ? ' · 内容已截取' : '')
-        return (
-          <a
-            key={file.id}
-            className="savedFile"
-            aria-label={'下载 ' + file.name}
-            title={file.name}
-            href={href}
-            download={file.name}
-          >
-            <FileLabel name={file.name} details={details} />
-            <Download size={15} />
-          </a>
+        return remove ? (
+          <div className="issueFile" key={file.id}>
+            {item}
+            <button
+              type="button"
+              className="removeFile"
+              aria-label={'移除 ' + file.name}
+              onClick={() => remove(file.id)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        ) : (
+          item
         )
       })}
     </div>

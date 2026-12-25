@@ -34,6 +34,8 @@ import {
 } from './chat-attachments.ts'
 import { messageText, promptData, claim, options, type SendOptions } from './chat-safety.ts'
 import { insertMessage, insertIssue, recordNote, memoConfirmation, projectPR } from './memos.ts'
+import { issuesWithDetails, editIssueFiles, todoPatch, toggleTodo } from './issue-details.ts'
+import { maxAttachments } from './chat-limits.ts'
 export { insertIssue } from './memos.ts'
 import { recall, sync, pushKey, subscribe } from './evidence.ts'
 
@@ -43,7 +45,7 @@ export function snapshot(ctx: Space): AppData {
   return {
     projects: all(ctx, 'SELECT * FROM projects ORDER BY updatedAt DESC'),
     repos: all(ctx, 'SELECT * FROM repos'),
-    issues: all(ctx, 'SELECT * FROM issues ORDER BY updatedAt DESC'),
+    issues: issuesWithDetails(ctx),
     memories: all(ctx, 'SELECT * FROM memories ORDER BY pinned DESC,updatedAt DESC'),
     messages: withOperations(
       ctx,
@@ -261,7 +263,39 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
   post('/projects', projectSchema, saveProject)
   post('/repos', repoSchema, saveRepo)
   post('/repos/unbind', z.object({ id }), removeRepo)
-  post('/issues/update', issuePatch, updateIssue)
+  const create = issueSchema.extend({ attachments: chatFields.attachments })
+  const edit = issuePatch.extend({
+    projectId: id.optional(),
+    expectedUpdatedAt: z.number().int().nonnegative().optional(),
+    attachments: chatFields.attachments,
+    removeAttachmentIds: z.array(z.string().uuid()).max(maxAttachments).default([]),
+  })
+  app.post(api + '/issues', { bodyLimit: chatBodyLimit }, async (req) => {
+    const ctx = resolve(req)
+    const { attachments, ...issue } = create.parse(req.body)
+    const files = attachments.length ? await prepareAttachments('', attachments) : []
+    return tx(ctx, () => {
+      const id = insertIssue(ctx, issue)
+      editIssueFiles(ctx, id, files)
+      return { id }
+    })
+  })
+  app.post(api + '/issues/update', { bodyLimit: chatBodyLimit }, async (req) => {
+    const ctx = resolve(req)
+    const { projectId, expectedUpdatedAt, attachments, removeAttachmentIds, ...issue } = edit.parse(
+      req.body,
+    )
+    const files = attachments.length ? await prepareAttachments('', attachments) : []
+    return tx(ctx, () => {
+      const old = lookup<Issue>(ctx, 'issues', issue.id)
+      if (projectId && projectId !== old.projectId) fail('项目不匹配')
+      if (expectedUpdatedAt !== undefined && old.updatedAt !== expectedUpdatedAt)
+        fail('事项已更新，请刷新后再编辑。', 409)
+      editIssueFiles(ctx, issue.id, files, removeAttachmentIds)
+      return updateIssue(ctx, issue)
+    })
+  })
+  post('/issues/todo', todoPatch, toggleTodo)
   post('/memories', memo, saveMemory)
   app.post(api + '/conversations', { bodyLimit: chatBodyLimit }, async (req, reply) => {
     const input = z
@@ -295,7 +329,6 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
     }
     reply.raw.end()
   })
-  post('/issues', issueSchema, (ctx, v) => ({ id: insertIssue(ctx, v) }))
   post('/suggestions/dismiss', z.object({ id }), (ctx, v) => {
     write(ctx, "UPDATE suggestions SET state='dismissed' WHERE id=?", v.id)
   })

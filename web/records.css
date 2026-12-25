@@ -1,0 +1,502 @@
+/* Issues and memories use the same project and search controls. */
+.recordFilters .recordSearch {
+  position: relative;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.recordSearch svg {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+}
+.recordFilters .recordSearch input {
+  padding-left: 37px;
+}
+.recordFilters.toolbar > select.field {
+  max-width: min(23vw, 240px);
+  text-overflow: ellipsis;
+}
+.recordFilters .field,
+.recordFilters .btn {
+  min-height: 38px;
+}
+
+.issueGroup.panel {
+  padding: 0 clamp(14px, 2vw, 24px);
+}
+.issueGroup h2,
+.memoryGroup h2 {
+  font-size: 14px;
+  gap: 7px;
+  color: var(--secondary);
+}
+.issueGroup h2 {
+  padding: 16px 0 13px;
+  border-bottom: 1px solid var(--line);
+}
+.issueGroup h2 svg,
+.memoryGroup h2 svg {
+  width: 16px;
+  height: 16px;
+  color: var(--blue);
+}
+.issueGroup .issueRow {
+  align-items: flex-start;
+  padding: 18px 0;
+}
+.issueRow .itemInfo {
+  width: 100%;
+  display: block;
+}
+.issueRow .itemInfo strong,
+.board .itemInfo strong,
+.issueExcerpt,
+.issueRow .clue {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.issueGroup .itemInfo strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.issueExcerpt {
+  color: var(--secondary);
+  font-size: 13px;
+  margin-top: 4px;
+  line-height: 1.6;
+}
+.itemInfo .meta {
+  row-gap: 3px;
+}
+.itemInfo .meta span {
+  min-width: 0;
+}
+.issueRow .clue {
+  text-align: left;
+}
+.issueRow .tick.done {
+  border-color: transparent;
+}
+.issueRow .tick {
+  position: relative;
+}
+.issueRow .tick::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+.todoList {
+  margin-top: 7px;
+}
+.todoList summary,
+.todoCheck,
+.form label.todoCheck,
+.todoLine,
+.newTodo,
+.todoEditor h3,
+.memoryKind,
+.memoryProject,
+.issuePage .board h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.todoList summary {
+  font-size: 12px;
+  white-space: nowrap;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  color: var(--muted);
+}
+.todoList summary::-webkit-details-marker {
+  display: none;
+}
+.todoList summary:hover {
+  color: var(--blue);
+}
+.todoList[open] summary svg:last-child {
+  transform: rotate(90deg);
+}
+.todoList progress {
+  height: 5px;
+  width: 72px;
+  min-width: 12px;
+  accent-color: var(--primary);
+  border-radius: 5px;
+  overflow: hidden;
+  border: 0;
+  background: var(--line);
+}
+.todoList progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.todoList progress::-webkit-progress-value {
+  background: var(--primary);
+}
+.todoCheck,
+.form label.todoCheck {
+  gap: 10px;
+  flex-direction: row;
+  align-items: flex-start;
+  padding-block: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  font-weight: 400;
+  cursor: pointer;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.todoCheck input,
+.memoryEditor input[type='checkbox'] {
+  accent-color: var(--primary);
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex: none;
+  cursor: pointer;
+}
+.todoCheck:hover {
+  color: var(--blue);
+}
+.todoCheck input:checked + span {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.issuePage .board {
+  grid-template-columns: repeat(6, minmax(219px, 1fr));
+  scroll-snap-type: x proximity;
+}
+.issuePage .board > section {
+  scroll-snap-align: start;
+}
+.issuePage .board h3 {
+  padding-inline: 4px;
+}
+.issuePage .board h3 small {
+  margin: 0 0 0 auto;
+}
+.lane {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.lane.doing {
+  background: var(--blue);
+}
+.lane.blocked {
+  background: var(--red);
+}
+.lane.review {
+  background: var(--amber);
+}
+.lane.done {
+  background: var(--green);
+}
+.issuePage .board article {
+  margin-top: 10px;
+  border-radius: 11px;
+  padding: 13px;
+  cursor: grab;
+}
+.issuePage .board article:hover,
+.memoryGroup .memory:hover {
+  border-color: var(--focus);
+}
+.board article .itemInfo {
+  padding: 0;
+  margin: 0;
+}
+.board .itemInfo strong {
+  -webkit-line-clamp: 3;
+  font-size: 14px;
+}
+
+/* Editor */
+.issueEditor .issueTitle.field {
+  min-height: 44px;
+  max-height: 25dvh;
+  font-size: 16px;
+  font-weight: 550;
+  field-sizing: content;
+}
+.issueEditor .issueBody,
+.memoryEditor textarea.field {
+  line-height: 1.65;
+  field-sizing: content;
+  max-height: 38dvh;
+  min-height: 94px;
+}
+.memoryEditor textarea.field {
+  min-height: 178px;
+}
+.issueEditor .issueFields {
+  display: grid;
+  grid-template-columns: 1fr minmax(112px, 0.75fr) minmax(224px, 1.2fr);
+}
+.issueEditor .issueFields label {
+  min-width: 0;
+}
+.issueFields .field {
+  min-height: 40px;
+}
+.issueEditor .field:disabled,
+.memoryEditor .field:disabled {
+  color: var(--muted);
+  background: var(--soft);
+}
+.todoEditor h3 {
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.todoEditor h3 small {
+  font-weight: 400;
+}
+.todoEditor h3 svg {
+  color: var(--blue);
+}
+.todoEditor .split {
+  margin-bottom: 4px;
+}
+.todoEditor .textBtn {
+  min-height: 30px;
+  flex: none;
+}
+.todoLine:not(.editing) .todoCheck {
+  width: 100%;
+}
+.todoLine.editing {
+  margin-bottom: 6px;
+}
+.todoLine.editing .field {
+  padding-block: 5px;
+}
+.newTodo {
+  background: var(--soft);
+  padding: 4px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.newTodo:focus-within {
+  border-color: var(--focus);
+  background: var(--card);
+}
+.newTodo input {
+  min-width: 0;
+  flex: 1;
+  outline: 0;
+  color: var(--ink);
+}
+.newTodo .textBtn:not(:disabled) {
+  color: var(--blue);
+}
+.issueEditor.fileOver {
+  outline: 2px dashed var(--blue);
+  outline-offset: 6px;
+}
+.issueFiles .split {
+  justify-content: flex-start;
+  gap: 12px;
+}
+.issueFiles .split small {
+  line-height: 1.5;
+}
+.issueFiles :is(.messageAttachments, .attachmentStrip, .attachmentError) {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin: 9px 0 0;
+}
+.issueFile {
+  position: relative;
+  max-width: 100%;
+}
+.issueFile .removeFile {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.issueFile .savedFile {
+  padding-right: 38px;
+}
+.issueFile .sentPicture {
+  width: 86px;
+}
+.issueFile .sentPicture + .removeFile {
+  top: 6px;
+  left: 6px;
+  right: auto;
+  background: #172749ae;
+  color: white;
+  padding: 7px;
+}
+.issueEditor .formActions,
+.memoryEditor .formActions {
+  position: sticky;
+  bottom: 0;
+  margin-top: 0;
+  padding: 12px 0;
+  margin-bottom: -12px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  z-index: 1;
+}
+dialog:has(.issueEditor, .memoryEditor) .toast {
+  z-index: 2;
+}
+.memoryEditor .textBtn.danger {
+  align-self: flex-start;
+}
+
+/* Memory library */
+.memoryGroup h2 {
+  margin-bottom: 10px;
+}
+.memoryGroup .cards {
+  gap: 14px;
+}
+.memoryGroup .memory {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+}
+.memoryKind {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--blue);
+  gap: 6px;
+}
+.memoryKind.fact {
+  color: var(--green);
+}
+.memoryKind.decision {
+  color: var(--amber);
+}
+.memoryKind.summary {
+  color: var(--purple);
+}
+.memoryGroup .memory p {
+  line-height: 1.7;
+  margin: 12px 0 18px;
+  -webkit-line-clamp: 5;
+}
+.memoryGroup .memory .split:last-child {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.memoryGroup .memory .split small {
+  flex: none;
+}
+.memoryProject {
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 780px) {
+  .recordFilters.toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .recordFilters .recordSearch {
+    grid-column: 1/3;
+  }
+  .recordFilters .btn {
+    grid-area: 1/3;
+    justify-self: stretch;
+  }
+  .recordFilters.toolbar > select.field {
+    width: 100%;
+    max-width: none;
+  }
+  .memoryPage .recordFilters select:first-of-type,
+  .issuePage .recordFilters select:only-of-type {
+    grid-column: 1/3;
+  }
+  .memoryPage .recordFilters select:only-of-type {
+    grid-column: 1/-1;
+  }
+  .recordFilters:not(:has(select)) .seg {
+    grid-column: 1/-1;
+  }
+  .recordFilters .seg button {
+    flex: 1;
+    justify-content: center;
+  }
+  .recordFilters .seg {
+    min-height: 38px;
+  }
+  .recordFilters .recordSearch input {
+    font-size: 16px;
+  }
+}
+@media (max-width: 620px) {
+  .issueEditor .issueFields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .issueFields label:last-child {
+    grid-column: 1/-1;
+  }
+  .issueEditor .field,
+  .newTodo input,
+  .memoryEditor .field {
+    font-size: 16px;
+  }
+  .issueEditor .issueTitle.field {
+    font-weight: 500;
+  }
+  .issueFiles .split {
+    gap: 8px;
+  }
+  .todoEditor .split {
+    align-items: flex-start;
+  }
+  .todoEditor h3 {
+    row-gap: 2px;
+    min-height: 30px;
+  }
+  .todoEditor h3 small {
+    font-size: 11px;
+  }
+  .issueGroup .issueRow {
+    padding-block: 15px;
+  }
+  .todoCheck,
+  .form label.todoCheck {
+    font-size: 14px;
+    padding-block: 8px;
+  }
+  .todoList summary {
+    min-height: 32px;
+    gap: 6px;
+  }
+  .todoList progress {
+    width: 50px;
+  }
+  .issuePage .board {
+    grid-template-columns: repeat(6, minmax(72vw, 1fr));
+  }
+  .memoryGroup .memory {
+    padding: 15px;
+  }
+}
+@media (max-width: 390px) {
+  .issuePage .recordFilters .seg svg {
+    display: none;
+  }
+  .recordFilters.toolbar > select.field {
+    padding-inline: 6px;
+  }
+}

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { all, one, tx, write, settings } from './db.ts'
 import { invalid } from './ext-policy.ts'
+import { issueText, todoInput, todoPatch } from './issue-details.ts'
 import {
   insertIssue,
   mentionedProjects,
@@ -66,8 +67,8 @@ const statusName = {
   done: '已完成',
   blocked: '阻塞',
 }
-function issuePreview(c: OpContext, v: Pick<Issue, 'title' | 'status'> & Partial<Issue>) {
-  return [
+function issuePreview(c: OpContext, v: Pick<Issue, 'title' | 'status'> & Partial<Issue>, todoId?: string) {
+  const headline = [
     v.title,
     statusName[v.status],
     v.dueAt != null ? '截止 ' + date(c, v.dueAt) : '',
@@ -76,6 +77,15 @@ function issuePreview(c: OpContext, v: Pick<Issue, 'title' | 'status'> & Partial
   ]
     .filter(Boolean)
     .join(' · ')
+  const preview = [headline]
+  if (v.body !== undefined) preview.push('正文：' + (v.body || '无'))
+  const todos = todoId ? v.todos?.filter((t) => t.id === todoId) : v.todos
+  if (todos)
+    preview.push(
+      (todoId ? '此条待办：' : '待办清单：') +
+        (todos.length ? '\n' + todos.map((t) => (t.done ? '☑ ' : '☐ ') + t.title).join('\n') : '无'),
+    )
+  return preview.join('\n')
 }
 
 function visibleMemory(c: OpContext, id: string) {
@@ -273,19 +283,36 @@ export const workspaceTools: OpTool[] = [
   },
   {
     name: 'list_issues',
-    description: '查询事项看板。包括已完成、延期、截止时间、PR、项目和备忘关联。',
-    schema: z.object({ projectId: pid, status: status.optional(), query, offset }),
+    description:
+      '按标题、正文或待办查事项，含状态、截止时间、PR 和待办数。传 issueId 读取单条正文和待办（offset 分页，每页 25 条）。附件仅在本机界面查看。',
+    schema: z.object({ projectId: pid, issueId: key.optional(), status: status.optional(), query, offset }),
     prepare(c, a) {
       const id = byProject(c, a.projectId)
+      if (a.issueId) {
+        const issue = item(c, 'issues', a.issueId)
+        if (id && id !== issue.projectId) invalid('事项不属于此项目。')
+        const { body, todos } = issueText(c.ctx, issue.id)
+        const start = a.offset ?? 0
+        return {
+          data: [{ ...issue, body, todoCount: todos.length, todos: todos.slice(start, start + 25) }],
+        }
+      }
       return {
         data: all(
           c.ctx,
-          `SELECT i.id,i.projectId,substr(i.title,1,400) title,i.status,i.prUrl,i.dueAt,i.snoozeUntil,i.updatedAt,m.id memoryId FROM issues i LEFT JOIN memories m ON i.sourceId=m.sourceId
- WHERE (?='' OR i.projectId=?) AND (?='' OR i.status=?) AND instr(lower(i.title||' '||coalesce(i.prUrl,'')),lower(?))>0 ORDER BY i.updatedAt DESC LIMIT 20 OFFSET ?`,
+          `SELECT i.id,i.projectId,substr(i.title,1,400) title,i.status,i.prUrl,i.dueAt,i.snoozeUntil,i.updatedAt,m.id memoryId,
+          (SELECT count(*) FROM issue_todos t WHERE t.issueId=i.id) todoCount,
+          (SELECT count(*) FROM issue_todos t WHERE t.issueId=i.id AND NOT t.done) remaining
+          FROM issues i LEFT JOIN memories m ON i.sourceId=m.sourceId LEFT JOIN issue_bodies b ON b.issueId=i.id
+          WHERE (?='' OR i.projectId=?) AND (?='' OR i.status=?) AND (
+            instr(lower(i.title||' '||coalesce(i.prUrl,'')||' '||coalesce(b.body,'')),lower(?))>0
+            OR EXISTS(SELECT 1 FROM issue_todos t WHERE t.issueId=i.id AND instr(lower(t.title),lower(?))>0)
+          ) ORDER BY i.updatedAt DESC LIMIT 20 OFFSET ?`,
           id,
           id,
           a.status ?? '',
           a.status ?? '',
+          a.query ?? '',
           a.query ?? '',
           a.offset ?? 0,
         ),
@@ -294,8 +321,11 @@ export const workspaceTools: OpTool[] = [
   },
   {
     name: 'create_issue',
-    description: '新建需跟进的事项。先查重。截止时间传带时区的 ISO 时间。',
+    description:
+      '新建需跟进的事项。先查重。body 为正文，todos 为正文外的待办清单，新增待办省略 id。截止时间传带时区的 ISO 时间。',
     schema: z.object({
+      body: issueSchema.shape.body,
+      todos: todoInput.optional(),
       projectId: key,
       title: issueSchema.shape.title,
       status: status.optional(),
@@ -326,21 +356,37 @@ export const workspaceTools: OpTool[] = [
   },
   {
     name: 'update_issue',
-    description: '更新原事项、状态、截止、暂缓或关联 PR。时间传有时区的 ISO，null 清除，省略保持原值。',
-    schema: issuePatch
-      .omit({ id: true })
-      .extend({ issueId: key, dueAt: time.nullish(), snoozeUntil: time.nullish() }),
-    prepare(c, { issueId, ...patch }) {
+    description:
+      '更新原事项。省略字段保持原值。body 为正文。用 todo 的 todoId 和 done 勾选单条待办。todos 整体替换待办，先用 list_issues 读完整清单，保留已有 id，仅按要求删除。时间传有时区的 ISO，null 清除。',
+    schema: issuePatch.omit({ id: true }).extend({
+      issueId: key,
+      dueAt: time.nullish(),
+      snoozeUntil: time.nullish(),
+      todo: todoPatch.omit({ id: true }).optional(),
+      todos: todoInput.optional(),
+    }),
+    prepare(c, { issueId, todo, ...patch }) {
       const old = item(c, 'issues', issueId)
+      const before = issueText(c.ctx, issueId)
+      if (todo) {
+        if (patch.todos) invalid('勾选单条待办时请勿同时替换清单。')
+        if (!before.todos.some((t) => t.id === todo.todoId)) invalid('未找到此待办，请重新查询。')
+        patch.todos = before.todos.map((t) => (t.id === todo.todoId ? { ...t, done: todo.done } : t))
+      }
       for (const field of ['dueAt', 'snoozeUntil'])
         if (patch[field]) patch[field] = Date.parse(patch[field])
       const changes = issuePatch.parse({ ...patch, id: issueId })
       checkPR(c, old.projectId, changes.prUrl)
-      const next = { ...old, ...changes }
-      if (version(next) === version(old)) invalid('事项没有变化。')
+      const previous = {
+        ...old,
+        ...(changes.body !== undefined && { body: before.body }),
+        ...(changes.todos && { todos: before.todos }),
+      }
+      const next = { ...previous, ...changes }
+      if (version(next) === version(previous)) invalid('事项没有变化。')
       return {
         title: '更新事项 · ' + project(c, old.projectId).name,
-        detail: issuePreview(c, old) + '\n→ ' + issuePreview(c, next),
+        detail: issuePreview(c, previous, todo?.todoId) + '\n→ ' + issuePreview(c, next, todo?.todoId),
         payload: {
           changes,
           baseline: version([old, project(c, old.projectId).name, settings(c.ctx).timezone]),

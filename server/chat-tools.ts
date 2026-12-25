@@ -11,6 +11,7 @@ import { executionTools } from './ops-execution.ts'
 import { evidenceTools } from './ops-evidence.ts'
 import { extensionTools } from './ops-extensions.ts'
 import { reminderTools } from './ops-reminders.ts'
+import { selfDeployTools, selfScope } from './ops-self-deploy.ts'
 
 export type ChatToolSession = {
   savedMemo?: import('./memos.ts').MemoReceipt
@@ -30,10 +31,13 @@ const tools: OpTool[] = [
   ...evidenceTools,
   ...extensionTools,
   ...reminderTools,
+  ...selfDeployTools,
 ]
 const registry = new Map(tools.map((t) => [t.name, t]))
 if (registry.size !== tools.length) throw Error('工作台工具重名')
 const labels: Record<string, string> = {
+  rebuild_and_deploy_self: '预览本机 MyBrain 部署',
+  get_self_deployment: '查询本机部署进度',
   list_projects: '查询项目与仓库',
   create_project: '预览新项目',
   update_project: '预览项目变更',
@@ -283,7 +287,9 @@ export function chatTools(
   const seen = new Map<string, unknown>()
   let count = 0
   return {
-    definitions,
+    definitions: selfScope(c)
+      ? definitions
+      : definitions.filter((definition) => !selfDeployTools.some((tool) => tool.name === definition.name)),
     get savedMemo() {
       return c.savedMemo
     },

@@ -65,11 +65,11 @@
   resize: vertical;
 }
 .extensions :is(select, input, textarea):focus {
-  outline: 2px solid #abc5fe;
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .extensions .btn.ext-danger {
-  color: #b13445;
+  color: var(--red);
 }
 .ext-tabs {
   display: flex;
@@ -86,7 +86,7 @@
 }
 .ext-tabs button[aria-current] {
   color: var(--blue);
-  border-color: var(--blue);
+  border-color: var(--primary);
   font-weight: 600;
 }
 .ext-row {
@@ -116,7 +116,7 @@
 .ext-switch {
   width: 38px;
   height: 22px;
-  background: #d0d7e4;
+  background: var(--control-line);
   border-radius: 99px;
   padding: 3px;
 }
@@ -130,7 +130,7 @@
   transition: transform 0.16s;
 }
 .ext-switch[aria-checked='true'] {
-  background: var(--blue);
+  background: var(--primary);
 }
 .ext-switch[aria-checked='true'] span {
   transform: translateX(16px);
@@ -144,8 +144,8 @@
   white-space: nowrap;
 }
 .ext-status.on {
-  color: #167757;
-  background: #e9f9f2;
+  color: var(--green);
+  background: var(--green-bg);
 }
 .ext-auth {
   flex-wrap: wrap;
@@ -159,8 +159,8 @@
   margin: 0 0 4px 8px;
 }
 .ext-status.failed {
-  color: #aa3948;
-  background: #fff3f3;
+  color: var(--red);
+  background: var(--red-bg);
 }
 .ext-status.pending,
 .ext-status.verifying {
@@ -247,7 +247,7 @@
   color: var(--blue);
 }
 .extensions .ext-pending {
-  border-color: #bfd2fb;
+  border-color: var(--accent-line);
   box-shadow: inset 3px 0 0 #5382eb;
 }
 .ext-pending h3 small,
@@ -313,7 +313,7 @@
   margin-bottom: 9px;
 }
 .ext-grid button:hover img {
-  outline: 2px solid #bdd1fa;
+  outline: 2px solid var(--focus);
 }
 .ext-grid button:hover strong {
   color: var(--blue);
@@ -410,7 +410,7 @@
   display: block;
 }
 .ext-switch:focus-visible {
-  outline: 3px solid #b3caf8;
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
 @media (prefers-reduced-motion: reduce) {

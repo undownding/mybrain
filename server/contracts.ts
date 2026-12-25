@@ -41,10 +41,14 @@ export type Message = {
   createdAt: number
 }
 export type Status = 'inbox' | 'todo' | 'doing' | 'blocked' | 'review' | 'done'
+export type IssueTodo = { id: string; title: string; done: boolean }
 export type Issue = {
   id: string
   projectId: string
   title: string
+  body?: string
+  todos?: IssueTodo[]
+  attachments?: ChatAttachment[]
   status: Status
   sourceId: string | null
   createdAt: number
