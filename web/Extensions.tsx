@@ -553,11 +553,10 @@ function Preferences({ data, refresh, notify }: Props) {
       scan(false)
     }
   }
-  const [localTab, setLocalTab] = useState(0)
-  const tab = location.hash === '#settings/connection' ? 1 : localTab
+  const tabs = ['#settings', '#settings/connection', '#settings/history', '#settings/security']
+  const tab = Math.max(0, tabs.indexOf(location.hash))
   function setTab(index: number) {
-    setLocalTab(index === 1 ? 0 : index)
-    location.hash = index === 1 ? '#settings/connection' : '#settings'
+    location.hash = tabs[index]
   }
   const [profile, setProfile] = useState<Catalog>()
   const [draft, setDraft] = useState(data.settings)

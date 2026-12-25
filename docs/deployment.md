@@ -16,8 +16,9 @@ pnpm build
 
 ```bash
 test -e deploy/mybrain.env || install -m 600 deploy/mybrain.env.example deploy/mybrain.env
-# 编辑 deploy/mybrain.env，使其只有一行 MYBRAIN_ORIGIN=https://mybrain.example.com
 ```
+
+`MYBRAIN_ORIGIN` 填完整的 HTTPS 来源，例如 `https://mybrain.example.com`。可选的 `MYBRAIN_PASSKEY_RP_ID` 只填同一域名 `mybrain.example.com`，不带协议或端口。两者不匹配时 Web 服务会拒绝启动。已有部署修改后运行 `./scripts/pm2.sh restart mybrain-web`。
 
 若从旧版双服务迁移，先确认任务空闲，检查 `~/.config/mybrain/service.env` 中的 `MYBRAIN_HOME` 指向原数据目录，`PATH` 包含 Node 和 PM2 程序目录。命令行备份和配对也需要使用该数据目录。用 `pnpm backup work` 备份，再执行 `systemctl --user disable --now mybrain@main mybrain@worker`。请勿让两个 Worker 共用一个数据库。
 
@@ -46,7 +47,7 @@ sudo ./scripts/configure-caddy.sh
 - 正式执行会备份并更新 `/etc/caddy/Caddyfile` 内的 MyBrain 站点，保留其他站点和 import。配置冲突时停止，重载命令失败时恢复原文件。可用 `--config FILE` 指定路径，或用 `--no-reload` 仅落盘。重新执行同一配置不会重复添加站点。
 - Caddy 申请与续签证书时会在 DNS 服务商临时创建验证 TXT 记录。脚本本身不配置 DNS 路由、hosts 或 Tunnel。DNS-01 不要求公网访问工作台。局域网可以把站点名解析到 Caddy 主机的局域网 IP，保留公网的 `_acme-challenge` 验证记录。配置使用公共解析器，等待 30 秒后交由证书机构验证，关闭 Caddy 的本地传播预检。若 DNS 传播较慢，需调整等待时间。参阅 [DNS-01 原理](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge)和 [Caddy TLS 配置](https://caddyserver.com/docs/caddyfile/directives/tls)。
 - 同机 Tunnel 可选 HTTP 上游 `http://127.0.0.1:4317`，需保留外部域名的 Host 与浏览器的 HTTPS Origin。请勿将回环端口直接暴露到公网。内网经 Caddy 访问时使用 `https://你的域名`，默认端口 443。
-- 浏览器配对 Cookie 和 Passkey 按域名区分。新域名首次登录请重新运行 `pnpm pair`，并在 HTTPS 页面登记 Passkey。ChatGPT 订阅授权仍从服务主机上的 [localhost](http://localhost:4317/#settings/connection) 发起。
+- 设置 `MYBRAIN_PASSKEY_RP_ID` 后，只有指定的 HTTPS 入口能创建和使用 Passkey。本机登录页会提供跳转链接，原有密钥不会迁移或删除。在新域名首次登录时运行 `pnpm pair` 获取配对码，再进入「设置 → 登录与安全」登记新密钥。本机仍可用配对码登录，ChatGPT 订阅授权仍从服务主机上的 [localhost](http://localhost:4317/#settings/connection) 发起。
 
 ## 3. 维护
 

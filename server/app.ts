@@ -2,7 +2,13 @@ import fastify from 'fastify'
 import type { FastifyRequest } from 'fastify'
 import serve from '@fastify/static'
 import { existsSync, createReadStream, statSync } from 'node:fs'
-import { issueSession, publicLoginRoutes, registerPasskeys, sessionHash } from './passkeys.ts'
+import {
+  issueSession,
+  passkeyOrigin,
+  publicLoginRoutes,
+  registerPasskeys,
+  sessionHash,
+} from './passkeys.ts'
 import { registerAttachments } from './chat-attachments.ts'
 import { registerActions } from './chat-tools.ts'
 import { registerToday } from './today.ts'
@@ -18,6 +24,8 @@ import { fail } from './tasks.ts'
 import type { Scope } from './contracts.ts'
 
 export async function buildApp(root = rootDir, origin = process.env.MYBRAIN_ORIGIN, assets = root) {
+  const allowed = origin ? new URL(origin).origin : null
+  const keyOrigin = passkeyOrigin(allowed, process.env.MYBRAIN_PASSKEY_RP_ID)
   const app = fastify({ bodyLimit: 1024 * 1024 })
   const auth = authDB(root)
   const workspace = openWorkbench(root)
@@ -30,7 +38,6 @@ export async function buildApp(root = rootDir, origin = process.env.MYBRAIN_ORIG
     auth.close()
     workspace.db.close()
   })
-  const allowed = origin ? new URL(origin).origin : null
   const valid = (session: string) =>
     !!auth
       .prepare("SELECT 1 FROM tokens WHERE hash=? AND kind='session' AND expires>?")
@@ -91,7 +98,7 @@ export async function buildApp(root = rootDir, origin = process.env.MYBRAIN_ORIG
       fail('配对码无效或已过期', 403)
     return issueSession(auth, req, res)
   })
-  registerPasskeys(app, auth)
+  registerPasskeys(app, auth, keyOrigin)
   registerAgentAuth(app, ctx, valid)
   registerToday(app, ctx)
   registerActions(app, ctx)

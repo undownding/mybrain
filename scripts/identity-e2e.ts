@@ -12,6 +12,9 @@ import type { Browser, Page } from 'playwright'
 if (!existsSync('dist/index.html')) throw Error('先运行 pnpm build。')
 const root = mkdtempSync(join(tmpdir(), 'mybrain-identity-'))
 process.env.MYBRAIN_HOME = root
+delete process.env.MYBRAIN_ORIGIN
+delete process.env.MYBRAIN_PASSKEY_RP_ID
+delete process.env.MYBRAIN_OWNER
 const { buildApp } = await import('../server/app.ts')
 const { authDB, newCode } = await import('../server/pair.ts')
 const app = await buildApp(root, undefined, resolve('.mybrain'))
@@ -25,8 +28,8 @@ function button(page: Page, name: string) {
   return page.getByRole('button', { name, exact: true })
 }
 
-async function pair(page: Page) {
-  await page.getByLabel('配对码', { exact: true }).fill(newCode(auth))
+async function pair(page: Page, db = auth) {
+  await page.getByLabel('配对码', { exact: true }).fill(newCode(db))
   await button(page, '配对此设备').click()
   await page.locator('.shell').waitFor()
 }
@@ -34,7 +37,7 @@ async function pair(page: Page) {
 async function signOut(page: Page) {
   await button(page, '退出设备').click()
   await page.getByLabel('配对码', { exact: true }).waitFor()
-  assert.equal((await page.request.get(origin + '/api/passkeys')).status(), 401)
+  assert.equal(await page.evaluate(async () => (await fetch('/api/passkeys')).status), 401)
 }
 
 async function narrow(page: Page, label: string) {
@@ -53,7 +56,7 @@ async function capture(page: Page, filename: string) {
   await page.screenshot({ path: 'test-results/' + filename + '.png', animations: 'disabled' })
 }
 
-async function passkeys(page: Page) {
+async function virtualAuthenticator(page: Page, rpID: string) {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('WebAuthn.enable', { enableUI: false })
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
@@ -66,18 +69,28 @@ async function passkeys(page: Page) {
       automaticPresenceSimulation: true,
     },
   })
-  let registered = false
-  let asserted = false
+  const result = {
+    registered: false,
+    asserted: false,
+    async close() {
+      await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId })
+      await cdp.detach()
+    },
+  }
   cdp.on('WebAuthn.credentialAdded', (e) => {
-    registered =
+    result.registered =
       e.authenticatorId === authenticatorId &&
       e.credential.isResidentCredential &&
-      e.credential.rpId === 'localhost'
+      e.credential.rpId === rpID
   })
   cdp.on('WebAuthn.credentialAsserted', (e) => {
-    asserted = e.authenticatorId === authenticatorId && e.credential.rpId === 'localhost'
+    result.asserted = e.authenticatorId === authenticatorId && e.credential.rpId === rpID
   })
+  return result
+}
 
+async function passkeys(page: Page) {
+  const device = await virtualAuthenticator(page, 'localhost')
   await page.goto(origin + '/#today')
   await pair(page)
   await page.getByLabel('今日消息', { exact: true }).waitFor()
@@ -88,7 +101,7 @@ async function passkeys(page: Page) {
   await page.getByLabel('通行密钥名称').fill(original)
   await button(page, '创建 Passkey').click()
   await page.getByText(original, { exact: true }).waitFor()
-  assert.ok(registered, '应在平台验证器中创建 localhost 可发现凭据')
+  assert.ok(device.registered, '应在平台验证器中创建 localhost 可发现凭据')
   await button(page, '重命名').click()
   await page.getByLabel('新名称').fill(renamed)
   await button(page, '保存名称').click()
@@ -99,7 +112,7 @@ async function passkeys(page: Page) {
   await narrow(page, '登录')
   await button(page, '使用 Passkey 登录').click()
   await page.locator('.shell').waitFor()
-  assert.ok(asserted, '应由平台验证器完成登录验证')
+  assert.ok(device.asserted, '应由平台验证器完成登录验证')
   const saved = await page.request.get(origin + '/api/passkeys')
   assert.equal(saved.status(), 200)
   const { keys } = await saved.json()
@@ -119,9 +132,77 @@ async function passkeys(page: Page) {
   const list = await page.request.get(origin + '/api/passkeys')
   assert.equal(list.status(), 200)
   assert.deepEqual((await list.json()).keys, [])
-  await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId })
-  await cdp.detach()
+  await device.close()
   console.log('通行密钥创建、改名、登录、删除和配对恢复通过')
+}
+
+async function domainPasskeys(browser: Browser) {
+  const rpID = 'brain.example.test'
+  const domain = 'https://' + rpID
+  const security = domain + '/#settings/security'
+  const dir = join(root, 'fixed-domain')
+  process.env.MYBRAIN_PASSKEY_RP_ID = rpID
+  const server = await buildApp(dir, domain)
+  const db = authDB(dir)
+  const context = await browser.newContext({ viewport, locale: 'zh-CN', serviceWorkers: 'block' })
+  try {
+    // Keep both origins inside this temporary app. Chrome supplies the actual
+    // Origin, cookies and WebAuthn responses without DNS or a real certificate.
+    await context.route('**/*', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin !== domain && url.origin !== origin) return route.abort()
+      const method = request.method()
+      if (method !== 'GET' && method !== 'POST') return route.abort()
+      const response = await server.inject({
+        method,
+        url: url.pathname + url.search,
+        headers: { ...(await request.allHeaders()), host: url.host },
+        payload: request.postDataBuffer() ?? undefined,
+      })
+      const headers: Record<string, string> = {}
+      for (const [name, value] of Object.entries(response.headers)) {
+        if (value != null && name !== 'content-length') headers[name] = String(value)
+      }
+      await route.fulfill({ status: response.statusCode, headers, body: response.rawPayload })
+    })
+    const page = await context.newPage()
+    page.setDefaultTimeout(10_000)
+    const link = page.locator(`a[href="${security}"]`)
+    await page.goto(origin + '/#settings/security')
+    await link.waitFor()
+    assert.equal(await button(page, '使用 Passkey 登录').count(), 0)
+    await pair(page, db)
+    await link.waitFor()
+    assert.equal(await button(page, '创建 Passkey').count(), 0)
+
+    await link.click()
+    await page.waitForURL(security)
+    await button(page, '使用 Passkey 登录').waitFor()
+    const device = await virtualAuthenticator(page, rpID)
+    await pair(page, db)
+    await page.getByLabel('通行密钥名称').fill('域名测试设备')
+    await button(page, '创建 Passkey').click()
+    await page.getByText('域名测试设备', { exact: true }).waitFor()
+    assert.ok(device.registered, '应在指定域名下创建可发现凭据')
+    await signOut(page)
+    await button(page, '使用 Passkey 登录').click()
+    await page.locator('.shell').waitFor()
+    assert.ok(device.asserted, '应使用指定域名的凭据登录')
+    const session = (await context.cookies(domain)).find((cookie) => cookie.name === 'mb')
+    assert.ok(session?.domain === rpID && session.secure && session.httpOnly)
+    const { keys } = await page.evaluate(async () => (await fetch('/api/passkeys')).json())
+    assert.equal(keys.length, 1)
+    assert.equal(keys[0].rpID, rpID)
+    assert.ok(keys[0].current && keys[0].lastUsedAt)
+    await device.close()
+    console.log('固定域名下的本地入口引导、HTTPS 通行密钥注册、退出与重新登录通过')
+  } finally {
+    await context.close()
+    await server.close()
+    db.close()
+    delete process.env.MYBRAIN_PASSKEY_RP_ID
+  }
 }
 
 async function today(page: Page) {
@@ -228,6 +309,7 @@ try {
   await passkeys(page)
   await today(page)
   assert.deepEqual(errors, [])
+  await domainPasskeys(browser)
 } finally {
   await browser?.close()
   await app.close()

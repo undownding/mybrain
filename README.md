@@ -6,7 +6,7 @@
 
 打开 [本机工作台](http://localhost:4317/)，在项目目录运行 `pnpm pair` 获取十分钟内有效的一次性配对码。登录后进入「设置 → 登录与安全」，给通行密钥取名，点击「创建 Passkey」并完成设备验证。下次可在登录页直接选择「使用 Passkey 登录」。设备暂时不可用时，仍可用新配对码恢复访问。
 
-本地请固定使用 `localhost`。旧地址 `127.0.0.1` 仍支持配对，两者的登录 Cookie 独立。如果之前只在 IP 地址配对过，请在 localhost 重新配对一次。通行密钥按域名登记，使用 [WebAuthn](https://www.w3.org/TR/webauthn-3/) 和 [SimpleWebAuthn](https://simplewebauthn.dev/docs/packages/server) 验证，工作台只保存凭据公钥和相关元数据。
+仅在本机使用时请固定使用 `localhost`。旧地址 `127.0.0.1` 仍支持配对，两者的登录 Cookie 独立。若部署时[指定了 Passkey 域名](docs/deployment.md)，请从本机登录页的链接前往 HTTPS 工作台，在该域名下配对、创建和使用 Passkey。通行密钥按域名登记，使用 [WebAuthn](https://www.w3.org/TR/webauthn-3/) 和 [SimpleWebAuthn](https://simplewebauthn.dev/docs/packages/server) 验证，工作台只保存凭据公钥和相关元数据。
 
 登录会话有效期三十天。侧栏底部可退出当前设备。`pnpm pair revoke-all` 会撤销所有会话和配对码，已登记的 Passkey 仍然可用。在「登录与安全」可查看最后使用时间、重命名或删除密钥。删除会撤销用它登录的全部会话，密码管理器内的记录需在设备上另行删除。
 

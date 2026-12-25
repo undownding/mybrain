@@ -15,6 +15,7 @@ import { hash } from './pair.ts'
 
 export const publicLoginRoutes = new Set([
   '/api/pair',
+  '/api/passkeys/config',
   '/api/passkeys/login/options',
   '/api/passkeys/login/verify',
 ])
@@ -57,20 +58,28 @@ const timeout = 120_000
 const challengeCookie = (req: FastifyRequest) =>
   req.headers.cookie?.match(/(?:^|;\s*)mb_challenge=([a-f0-9]{64})(?:;|$)/)?.[1] || ''
 
-// The host and exact Origin of every POST have already passed the application
-// allowlist. Never trust rpID, challenge, user ID or origins supplied as JSON.
-function relyingParty(req: FastifyRequest) {
-  const origin = req.headers.origin!
-  const url = new URL(origin)
-  if (
-    isIP(url.hostname.replace(/^\[|\]$/g, '')) ||
-    (url.protocol !== 'https:' && url.hostname !== 'localhost')
-  )
-    fail('请使用 localhost 或 HTTPS 域名登录。')
-  return { origin, rpID: url.hostname }
+const isAddress = (url: URL) => isIP(url.hostname.replace(/^\[|\]$/g, ''))
+
+export function passkeyOrigin(allowed: string | null, rpID: string | undefined) {
+  if (rpID === undefined) return null
+  const url = allowed && new URL(allowed)
+  if (!url || url.protocol !== 'https:' || isAddress(url) || url.hostname !== rpID.toLowerCase())
+    throw new Error('MYBRAIN_PASSKEY_RP_ID 必须与 MYBRAIN_ORIGIN 的 HTTPS 域名一致，不含协议和端口。')
+  return url.origin
 }
 
-export function registerPasskeys(app: FastifyInstance, db: DatabaseSync) {
+export function registerPasskeys(app: FastifyInstance, db: DatabaseSync, keyOrigin: string | null) {
+  // Host and Origin have already passed the application allowlist. A pinned
+  // installation still allows local pairing, but only one WebAuthn origin.
+  function relyingParty(req: FastifyRequest) {
+    const origin = req.headers.origin!
+    if (keyOrigin && origin !== keyOrigin) fail(`请前往 ${keyOrigin} 创建或使用 Passkey。`, 403)
+    const url = new URL(origin)
+    if (isAddress(url) || (url.protocol !== 'https:' && url.hostname !== 'localhost'))
+      fail('请使用 localhost 或 HTTPS 域名登录。')
+    return { origin, rpID: url.hostname }
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS passkey_owner (id INTEGER PRIMARY KEY CHECK(id=1), handle BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS passkeys (
@@ -114,6 +123,7 @@ export function registerPasskeys(app: FastifyInstance, db: DatabaseSync) {
     return entry
   }
 
+  app.get('/api/passkeys/config', () => ({ origin: keyOrigin }))
   app.get('/api/passkeys', (req) => ({
     keys: db
       .prepare(
@@ -143,8 +153,8 @@ export function registerPasskeys(app: FastifyInstance, db: DatabaseSync) {
     return options
   })
   app.post('/api/passkeys/register/verify', { bodyLimit: 128 * 1024 }, async (req) => {
-    const entry = consume(req, true)
     const { origin, rpID } = relyingParty(req)
+    const entry = consume(req, true)
     const response = credential.parse(req.body) as unknown as RegistrationResponseJSON
     const result = await verifyRegistrationResponse({
       response,

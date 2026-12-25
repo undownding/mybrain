@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Fingerprint, KeyRound, Pencil, Trash2 } from 'lucide-react'
 import { browserSupportsWebAuthn, startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import type {
@@ -48,7 +48,23 @@ function describe(e: unknown) {
   return e.message
 }
 
-function SupportHint() {
+function PasskeyAccess({ children }: { children: ReactNode }) {
+  // Only loopback can be an alternate entry point. Keep the HTTPS path
+  // ready for a user gesture without an extra configuration request.
+  const local = location.protocol === 'http:'
+  const [config, setConfig] = useState<{ origin: string | null } | null>()
+  useEffect(() => {
+    if (local) void request<{ origin: string | null }>('/config').then(setConfig, () => setConfig(null))
+  }, [local])
+  if (local && config === undefined) return null
+  if (config === null) return <p className="keyHint">无法读取 Passkey 设置，请刷新重试。</p>
+  if (config?.origin)
+    return (
+      <p className="keyHint">
+        请前往 <a href={config.origin + '/#settings/security'}>{new URL(config.origin).host}</a> 创建或使用
+        Passkey。首次访问该域名请用配对码登录。
+      </p>
+    )
   if (ipAddress)
     return (
       <p className="keyHint">
@@ -57,7 +73,8 @@ function SupportHint() {
         。两个地址登录状态独立，首次访问请使用配对码。
       </p>
     )
-  return <p className="keyHint">此浏览器或当前地址不支持 Passkey，请使用配对码。</p>
+  if (!supported) return <p className="keyHint">此浏览器或当前地址不支持 Passkey，请使用配对码。</p>
+  return children
 }
 
 export function LoginPasskey({
@@ -88,15 +105,14 @@ export function LoginPasskey({
       setVerifying(false)
     }
   }
-  if (!supported) return <SupportHint />
   return (
-    <>
+    <PasskeyAccess>
       <button type="button" className="btn primary" disabled={busy} onClick={login}>
         <Fingerprint size={18} />
         {verifying ? '正在验证…' : '使用 Passkey 登录'}
       </button>
       <div className="pairDivider">或使用配对码</div>
-    </>
+    </PasskeyAccess>
   )
 }
 
@@ -157,7 +173,7 @@ export function Passkeys({ notify }: { notify: (text: string) => void }) {
           通行密钥 · Passkey
         </h3>
         <p>用指纹、面容或设备 PIN 登录整个工作台。所有项目共用登录方式。</p>
-        {supported ? (
+        <PasskeyAccess>
           <form
             className="keyForm"
             onSubmit={(e) => {
@@ -181,12 +197,12 @@ export function Passkeys({ notify }: { notify: (text: string) => void }) {
               创建 Passkey
             </button>
           </form>
-        ) : (
-          <SupportHint />
-        )}
+          <p>
+            当前域名为 <code>{location.hostname}</code>。请用创建时的域名登录。
+          </p>
+        </PasskeyAccess>
         <p>
-          当前域名为 <code>{location.hostname}</code>。请用创建时的域名登录。需要恢复访问时可在主机上运行{' '}
-          <code>pnpm pair</code>。
+          需要恢复访问时可在主机上运行 <code>pnpm pair</code>。
         </p>
         {error && (
           <p className="danger" role="alert">
