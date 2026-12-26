@@ -234,6 +234,7 @@ async function desktop(page: Page) {
   const dialog = page.locator('dialog[open]')
   await dialog.getByLabel('项目名称').fill(projectName)
   await dialog.getByLabel('项目分组').fill('工作')
+  await dialog.getByLabel('项目简介').fill('测试项目说明')
   await dialog.locator('button[type="submit"]').click()
   await dialog.waitFor({ state: 'hidden' })
   await page.getByRole('heading', { name: projectName }).waitFor()
@@ -251,6 +252,9 @@ async function desktop(page: Page) {
   await dialog.getByLabel('GitHub 仓库').fill('example/mobile')
   await dialog.getByRole('button', { name: '绑定仓库' }).click()
   await dialog.waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '已绑定 1 个仓库' }).click()
+  await dialog.getByRole('link', { name: 'example/mobile' }).waitFor()
+  await dialog.getByRole('button', { name: '关闭' }).click()
   // Cover the legacy settings approval list separately from inline tool
   // approvals, which require the simulated connected model in chatgpt-e2e.
   const change = await page.request.post(address + '/api/work/settings/propose', {
@@ -361,6 +365,9 @@ async function mobile(page: Page) {
   await page.getByText('付费生图已关闭', { exact: false }).waitFor()
   await fits(page, '手机相簿')
   await navigate(page, 'projects')
+  const card = page.locator('.card').filter({ hasText: projectName })
+  await card.getByText('测试项目说明').waitFor()
+  await card.getByText('example/mobile', { exact: true }).waitFor()
   await page
     .locator('.projectGroup')
     .filter({ hasText: '工作' })

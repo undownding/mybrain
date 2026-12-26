@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { DiscoveryButton } from './Discovery'
-import type { Issue, Message, Project } from '../server/contracts'
+import type { Issue, Message, Project, Repo } from '../server/contracts'
 import {
   ArrowRight,
   ArrowUp,
@@ -29,7 +29,7 @@ import {
   SunMoon,
   Zap,
 } from 'lucide-react'
-import { Empty, ago, go, useUI, ProjectIcon, runStates, statuses, type Popup } from './common'
+import { Empty, Modal, ago, go, useUI, ProjectIcon, runStates, statuses, type Popup } from './common'
 import { Companion } from './companion'
 import { TodayChat } from './TodayChat'
 import { FollowupLinks, FollowupSettings, useFollowupChat } from './Followups'
@@ -361,15 +361,17 @@ function group(p: Project) {
 }
 function ProjectDescription({ p }: { p: Project }) {
   const { data } = useUI()
-  if (p.description) return <p>{p.description}</p>
   const repos = data.repos.filter((r) => r.projectId === p.id)
   const first = repos[0]
-  if (!first) return <p>暂无项目简介</p>
+  if (!first) return <p>{p.description || '暂无项目简介'}</p>
   return (
-    <p className="projectRepository" title={first.path || first.slug}>
-      <GitBranch size={14} />
-      <span>{first.slug || first.path}</span>
-      {repos.length > 1 && <small>+{repos.length - 1}</small>}
+    <p>
+      {p.description}
+      <span className="projectRepository" title={first.path || first.slug}>
+        <GitBranch size={14} />
+        <span>{first.slug || first.path}</span>
+        {repos.length > 1 && <small>+{repos.length - 1}</small>}
+      </span>
     </p>
   )
 }
@@ -528,6 +530,21 @@ export function MemoryPage({ p }: { p?: Project }) {
 }
 export { Runs } from './Runs'
 
+function RepoInfo({ repo }: { repo: Repo }) {
+  return (
+    <div className="grow">
+      {repo.slug ? (
+        <a href={'https://github.com/' + repo.slug} target="_blank" rel="noreferrer">
+          <b>{repo.slug}</b>
+        </a>
+      ) : (
+        <b>本地仓库</b>
+      )}
+      {repo.path && <small>{repo.path}</small>}
+    </div>
+  )
+}
+
 export function ProjectPage({ p }: { p: Project }) {
   const { data, open, refresh, notify, focusedFollowup } = useUI()
   const [tab, select] = useState('对话')
@@ -585,15 +602,12 @@ export function ProjectPage({ p }: { p: Project }) {
               <h2>关联仓库</h2>
               <button className="btn" onClick={() => open({ type: 'repo', pid: p.id })}>
                 <Plus size={15} />
-                绑定仓库
+                {repos.length ? '添加仓库' : '绑定仓库'}
               </button>
             </div>
             {repos.map((r) => (
               <div className="entry" key={r.id}>
-                <div className="grow">
-                  <b>{r.slug || '本地'}</b>
-                  <small>{r.path}</small>
-                </div>
+                <RepoInfo repo={r} />
                 <button
                   className="textBtn"
                   onClick={async () => {
@@ -643,6 +657,37 @@ export function ProjectPage({ p }: { p: Project }) {
     </div>
   )
 }
+
+function ChatRepositories({ projectId }: { projectId: string }) {
+  const { data, open } = useUI()
+  const [show, setShow] = useState(false)
+  const repos = data.repos.filter((r) => r.projectId === projectId)
+  if (!repos.length)
+    return (
+      <button className="textBtn" onClick={() => open({ type: 'repo', pid: projectId })}>
+        绑定仓库
+      </button>
+    )
+  return (
+    <>
+      {show && (
+        <Modal title="已绑定的仓库" onClose={() => setShow(false)}>
+          {repos.map((repo) => (
+            <div className="entry" key={repo.id}>
+              <GitBranch size={16} />
+              <RepoInfo repo={repo} />
+            </div>
+          ))}
+        </Modal>
+      )}
+      <button className="textBtn" aria-haspopup="dialog" onClick={() => setShow(true)}>
+        <GitBranch />
+        已绑定 {repos.length} 个仓库
+      </button>
+    </>
+  )
+}
+
 type ChatRow = Pick<Message, 'role' | 'id'> &
   Partial<Message> &
   ChatFrame & { files?: File[]; live?: boolean }
@@ -843,9 +888,7 @@ export function Chat({
             {busy ? '处理中…' : attachments.isNote || !data.connected ? '本地模式' : '使用 ChatGPT 订阅'}
           </small>
         </div>
-        <button className="textBtn" onClick={() => open({ type: 'repo', pid: p.id })}>
-          绑定仓库
-        </button>
+        <ChatRepositories projectId={p.id} />
       </div>
       <div
         className="log"
