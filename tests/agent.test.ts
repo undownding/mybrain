@@ -3,7 +3,6 @@ import {
   mkdtempSync,
   writeFileSync,
   readFileSync,
-  realpathSync,
   readdirSync,
   renameSync,
   existsSync,
@@ -16,11 +15,12 @@ import {
 } from 'node:fs'
 import TOML from '@iarna/toml'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SignJWT, generateKeyPair, exportJWK } from 'jose'
 import { chat, connected, discard, execute } from '../server/agent.ts'
+import { hostTools } from '../server/host-toolchain.ts'
 import { codexTurn } from '../server/agent-codex.ts'
 import { beginLogin, logout, accessToken } from '../server/agent-auth.ts'
 import { all, defaults, openSpace, saveSettings, write } from '../server/db.ts'
@@ -1159,7 +1159,12 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     // Keep the real CLI on PATH so the test exercises symlink resolution and
     // the same executable that bubblewrap will launch inside the sandbox.
     writeFileSync(join(ctx.dir, 'private.txt'), 'private fixture')
-    const pnpm = join(dirname(process.execPath), 'pnpm')
+    const { pnpm, bun, rust } = await hostTools()
+    if (process.env.MYBRAIN_TEST_HOST_CACHE === '1') {
+      expect(pnpm).toBeTruthy()
+      expect(bun).toBeTruthy()
+      expect(rust).toBeTruthy()
+    }
     const cmd = [
       'test "$(pwd -P)" = "' + join(ctx.dir, 'trees', run.id) + '"',
       'test -z "${ACCESS_TOKEN+x}"',
@@ -1182,9 +1187,21 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       'test "$(git show mybrain-compare:tracked.txt)" = compare',
       'test -z "$(git remote)"',
       'node --version',
-      ...(existsSync(pnpm) && basename(realpathSync(pnpm)) === 'pnpm' ? ['pnpm --version'] : []),
+      ...(pnpm ? ['pnpm --version'] : []),
+      ...(bun ? ['test "$(readlink -f "$(command -v bun)")" = "' + bun + '"', 'bun --version'] : []),
+      ...(rust
+        ? [
+            'test "$(readlink -f "$(command -v cargo)")" = "' + rust.cargo + '"',
+            'cargo --version',
+            'rustc --version',
+            'echo "fn main() {}" > "$HOME/hello.rs"',
+            'rustc "$HOME/hello.rs" -o "$HOME/hello"',
+            '"$HOME/hello"',
+          ]
+        : []),
       'cat tracked.txt >> sandbox.txt',
     ].join(' && ')
+    let repairStart = 0
     const calls: { auth: string | undefined; body: Record<string, unknown> }[] = []
     const http = createServer(async (req, res) => {
       if (req.url?.startsWith('/backend-api/wham/accounts/check')) {
@@ -1221,7 +1238,17 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
               id: 'fc_' + n,
               call_id: 'call_' + n,
               ...(mcp ? { namespace: 'mcp__host_fixture', name: 'host_probe' } : { name: 'exec_command' }),
-              arguments: JSON.stringify(mcp ? {} : { cmd }),
+              arguments: JSON.stringify(
+                mcp
+                  ? {}
+                  : {
+                      cmd: !repairStart
+                        ? cmd
+                        : n === repairStart + 2
+                          ? `echo "require('node:test')('bookmark', () => require('node:assert/strict').equal(require('./store'), 1))" > bookmark.test.js`
+                          : "echo 'module.exports = 1' > store.js",
+                    },
+              ),
               status: 'completed',
             }
           : {
@@ -1376,6 +1403,67 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebeforebefore')
       expect(req.approve).not.toHaveBeenCalled()
       await discard(ctx, repo, run)
+
+      // Same host app-server, account, skills and MCP, fresh autonomous
+      // thread, real Git tree and an independent, offline Linux test runner.
+      if (process.env.MYBRAIN_TEST_HOST_CACHE === '1') {
+        const { setFollowupProject, followupSnapshot } = await import('../server/followups.ts')
+        const { setRepairPolicy, repairSnapshot, repairDetails, messageRepair } =
+          await import('../server/repair-policy.ts')
+        const { runNextRepair } = await import('../server/repair-worker.ts')
+        const projectId = repo.projectId
+        setFollowupProject(ctx, { projectId, enabled: true })
+        writeFileSync(join(repo.path, 'store.js'), 'module.exports = 0\n')
+        writeFileSync(
+          join(repo.path, 'baseline.test.js'),
+          "require('node:test')('baseline',()=>require('node:assert')(require('./store')>=0))\n",
+        )
+        writeFileSync(
+          join(repo.path, 'package.json'),
+          JSON.stringify({ name: 'bookmarks', scripts: { test: 'node --test' } }),
+        )
+        writeFileSync(
+          join(repo.path, 'pnpm-lock.yaml'),
+          "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n",
+        )
+        git('add', '--', 'store.js', 'baseline.test.js', 'package.json', 'pnpm-lock.yaml')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'bookmark')
+        const base = git('rev-parse', 'HEAD')
+        await setRepairPolicy(ctx, {
+          projectId,
+          repoId: repo.id,
+          mode: 'auto',
+          generation: null,
+          branch: git('branch', '--show-current'),
+          recipe: 'pnpm',
+          commands: ['pnpm test'],
+          download: false,
+        })
+        const input = '离线重启后所有书签丢了'
+        write(ctx, "INSERT INTO messages VALUES('report',?,'user',?,?)", projectId, input, Date.now())
+        messageRepair(ctx, projectId, 'report', input)
+        repairStart = calls.length
+        expect(await runNextRepair(ctx)).toBe(true)
+        const [row] = repairSnapshot(ctx).repairs
+        const repaired = repairDetails(ctx, row.id, projectId)
+        expect(row.status, JSON.stringify([row.summary, repaired.receipts])).toBe('review')
+        expect(repaired.threadId).toBeTruthy()
+        expect(repaired.threadId).not.toBe(run.threadId)
+        expect(repaired.receipts.map((t) => t.code)).toEqual([0, 0, 1, 1, 0, 0])
+        expect(calls.slice(repairStart)).toHaveLength(6)
+        expect(JSON.stringify(calls[repairStart].body)).toContain('阶段一')
+        expect(JSON.stringify(calls[repairStart + 3].body)).toContain('阶段二')
+        expect(JSON.stringify(calls[repairStart + 3].body)).toContain('local fixture')
+        expect(JSON.stringify(calls[repairStart + 4].body.input)).toContain('host MCP ready')
+        expect(git('rev-parse', 'HEAD')).toBe(base)
+        expect(git('rev-parse', row.branch)).toBe(row.tip)
+        expect(readFileSync(configPath, 'utf8')).toBe(config)
+        expect(followupSnapshot(ctx).followups[0]).toMatchObject({
+          repairId: row.id,
+          kind: 'repair',
+          hasDiff: true,
+        })
+      }
     } finally {
       http.closeAllConnections()
       http.close()

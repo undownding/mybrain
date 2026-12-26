@@ -149,6 +149,9 @@ export function asPull(slug: string, data: any): Snapshot {
     number: data.number,
     title: data.title,
     body: data.body ?? '',
+    ...(data.merged_at &&
+      typeof data.merge_commit_sha === 'string' &&
+      /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(data.merge_commit_sha) && { mergeSha: data.merge_commit_sha }),
     state: data.merged_at ? 'merged' : data.state,
     url: 'https://github.com/' + slug + '/pull/' + data.number,
     updatedAt: Date.parse(data.updated_at),

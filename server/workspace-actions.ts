@@ -102,6 +102,14 @@ export function saveRepo(ctx: Space, r: z.infer<typeof repoSchema>) {
 export function removeRepo(ctx: Space, v: { id: string }) {
   tx(ctx, () => {
     if (one(ctx, 'SELECT 1 FROM runs WHERE repoId=?', v.id)) fail('该仓库已关联执行记录，无法直接移除')
+    if (
+      one(
+        ctx,
+        "SELECT 1 FROM repairs WHERE repoId=? AND (worktree IS NOT NULL OR status IN ('queued','running','approval'))",
+        v.id,
+      )
+    )
+      fail('请先停止自主修复并清理已保留的临时分支。')
     write(
       ctx,
       'INSERT OR REPLACE INTO discovery_ignored(path,slug,projectId) SELECT path,slug,projectId FROM repos WHERE id=?',

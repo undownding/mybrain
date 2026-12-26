@@ -1,3 +1,5 @@
+import { messageRepair } from './repair-policy.ts'
+import { preferenceMessage } from './intervention-preferences.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import {
@@ -248,6 +250,8 @@ async function answer(
       localReview: true,
     }
   }
+  const preference = !files.length && preferenceMessage(ctx, 'today', id, text, card || undefined)
+  if (preference) return { text: preference, mood: 'happy', localReview: true }
   const question = !card && !files.length && clarification(ctx, 'today', text)
   if (question) return { text: question, mood: 'idle', localReview: true }
   if (card && !connected(ctx)) return { text: offlineReply, mood: 'idle', localReview: true }
@@ -462,6 +466,14 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
               result.localReview ? 'local-review' : result.config ? 'config' : (result.action ?? null),
               id,
             )
+        const originalCard = opt.followup && currentFollowup(ctx, 'today', id)
+        if (
+          opt.mode === 'chat' &&
+          !files.length &&
+          !opt.followup?.followupAction &&
+          (!opt.followup || originalCard)
+        )
+          messageRepair(ctx, 'today', id, text, originalCard || undefined)
         bindOperations(ctx, 'today', id, Number(message.lastInsertRowid))
         const original = result.note?.sourceId ?? result.draftId ?? (memo ? id : undefined)
         if (original !== undefined && !committed)

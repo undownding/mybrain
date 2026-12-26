@@ -9,6 +9,7 @@ import { useUI, go, Modal, date, colors, runStates, Empty, issueKeywords } from 
 import type { Popup } from './common'
 import { api } from './ui'
 import { GitFields, gitSelection } from './GitFields'
+import { RepairModal } from './RepairModal'
 import { RunModal } from './Runs'
 import { recordTitle } from '../server/record-title'
 
@@ -433,13 +434,15 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
       true,
     )
   }
+  if (type === 'repair' && id && popup.pid)
+    return wrap('自主修复', <RepairModal key={id} popup={popup} id={id} projectId={popup.pid} />, true)
   if (type === 'run' && id)
     return wrap('Codex 任务', <RunModal id={id} showDiff={popup.showDiff} handoff={popup.handoff} />, true)
   if (type === 'notices')
     return wrap(
       '待确认与提醒',
       <>
-        <FollowupLinks />
+        <FollowupLinks notices />
         {data.runs
           .filter(
             (r) =>
@@ -459,7 +462,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
             </div>
           </button>
         ))}
-        {!data.followups.length &&
+        {!data.followups.some((c) => c.delivery !== 'today') &&
           !data.suggestions.length &&
           !data.runs.some(
             (r) =>

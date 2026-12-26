@@ -1,3 +1,4 @@
+import { applyPreferences, recordFeedback, feedbackCase } from './intervention-preferences.ts'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { AppData, Followup, FollowupKind, FollowupRef, Space } from './contracts.ts'
@@ -19,6 +20,8 @@ type Content = Pick<
   | 'memoryId'
   | 'hasDiff'
   | 'retest'
+  | 'repairId'
+  | 'delivery'
 > & {
   memories?: Record<string, number>
   progressId?: string
@@ -52,6 +55,9 @@ export const cardSchema = z.strictObject({
 })
 export const actionSchema = cardSchema.extend({
   action: z.enum(['snooze', 'dismiss', 'stop']),
+})
+export const feedbackSchema = cardSchema.extend({
+  action: z.enum(['useful', 'noisy', 'later', 'late', 'wrong']),
 })
 export const projectSchema = z.strictObject({ projectId: key, enabled: z.boolean() })
 export const resumeSchema = z.strictObject({ projectId: key, subject: z.string().min(1).max(160) })
@@ -148,7 +154,7 @@ export function publishFinding(ctx: Space, finding: Finding, evidenceKey: string
   if (muted(ctx, projectId, subject)) return
   const packed = JSON.stringify(content)
   if (hasCredential(packed)) return
-  write(
+  const saved = write(
     ctx,
     `INSERT INTO followup_cards
     (source,id,projectId,subject,scope,kind,issueId,runId,evidenceKey,payload,createdAt)
@@ -174,7 +180,8 @@ export function publishFinding(ctx: Space, finding: Finding, evidenceKey: string
     packed,
     now,
   )
-  if (issueId)
+  if (saved.changes) recordFeedback(ctx, projectId, kind, version([source, evidenceKey]), 'published', now)
+  if (issueId && !content.repairId)
     write(
       ctx,
       `UPDATE suggestions SET state='dismissed' WHERE issueId=?
@@ -220,15 +227,35 @@ const priority: FollowupKind[] = [
   'failed',
   'blocked',
   'review',
+  'repair',
   'conflict',
   'merged',
   'progress',
   'integration',
 ]
-export const isTask = (kind: FollowupKind) => priority.indexOf(kind) < 5
+export const isTask = (kind: FollowupKind) => priority.indexOf(kind) < 6
 
 function visible(ctx: Space, row: Row, content: Content, now: number, bound: boolean) {
   if (row.scope === 'today' && now >= (todayExpiration(ctx) ?? 0)) return false
+  if (content.repairId) {
+    const a = one<{ status: string; approval: string | null }>(
+      ctx,
+      'SELECT status,approval FROM repairs WHERE id=? AND projectId=? AND repoId=?',
+      content.repairId,
+      row.projectId,
+      content.repoId!,
+    )
+    if (!a) return false
+    if (row.kind === 'approval')
+      return (
+        !!a.approval &&
+        a.status === 'approval' &&
+        now < content.expiresAt! &&
+        JSON.parse(a.approval).id === content.approvalId &&
+        JSON.parse(a.approval).decision === undefined
+      )
+    return row.kind === 'repair' && ['review', 'blocked', 'quiet', 'interrupted'].includes(a.status)
+  }
   if (row.runId) {
     const run = one<{ status: string }>(
       ctx,
@@ -256,6 +283,15 @@ function visible(ctx: Space, row: Row, content: Content, now: number, bound: boo
     if (['blocked', 'failed', 'interrupted'].includes(row.kind) && issue.status !== 'blocked') return false
   }
   if (isTask(row.kind)) return true
+  if (
+    row.issueId &&
+    one(
+      ctx,
+      "SELECT 1 FROM repairs WHERE issueId=? AND status IN ('running','queued','approval','review','accepted')",
+      row.issueId,
+    )
+  )
+    return false
   if (!enabledProject(ctx, row.projectId)) return false
   if (content.progressId && !settings(ctx).codexSessions) return false
   if (
@@ -302,6 +338,8 @@ function groups(ctx: Space, now: number, bound = false) {
       repoId: content.repoId,
       memoryId: content.memoryId,
       approvalId: content.approvalId,
+      repairId: content.repairId,
+      delivery: content.delivery,
       expiresAt: content.expiresAt,
       paths: content.paths,
       hasDiff: content.hasDiff,
@@ -324,7 +362,11 @@ export function followupSnapshot(
   now = Date.now(),
 ): Pick<AppData, 'followups' | 'followedRuns' | 'followupProjects' | 'followupMuted'> {
   return {
-    followups: groups(ctx, now).map((g) => g.card),
+    followups: applyPreferences(
+      ctx,
+      groups(ctx, now).map((g) => g.card),
+      now,
+    ),
     followedRuns: all<{ runId: string }>(
       ctx,
       `SELECT f.runId FROM followup_runs f JOIN runs r ON r.id=f.runId
@@ -340,9 +382,9 @@ export function followupSnapshot(
     ),
     followupMuted: all<AppData['followupMuted'][number]>(
       ctx,
-      `SELECT m.projectId,m.subject,coalesce(r.title,i.title,n.text,'关联备忘') title FROM followup_muted m
+      `SELECT m.projectId,m.subject,coalesce(r.title,i.title,n.text,a.title,'关联备忘') title FROM followup_muted m
       LEFT JOIN runs r ON m.subject='run:'||r.id LEFT JOIN issues i ON m.subject='issue:'||i.id
-      LEFT JOIN memories n ON m.subject='memory:'||n.id`,
+      LEFT JOIN memories n ON m.subject='memory:'||n.id LEFT JOIN repairs a ON m.subject='repair:'||a.id`,
     ).map((m) => ({ ...m, title: excerpt(m.title, 90) })),
   }
 }
@@ -354,6 +396,18 @@ export function verifyRunCard(ctx: Space, runId: string, ref?: z.infer<typeof ca
   if (ref && match(ctx, ref.id, ref.version, Date.now())?.card.runId !== runId)
     invalid('这轮跟进已失效，请重新查看任务后再操作。', 409)
 }
+export function giveFeedback(
+  ctx: Space,
+  { id, version, action }: z.infer<typeof feedbackSchema>,
+  now = Date.now(),
+) {
+  tx(ctx, () => {
+    const group = match(ctx, id, version, now)
+    if (!group) invalid('跟进内容已变化，请刷新后重试。', 409)
+    const { card } = group
+    recordFeedback(ctx, card.projectId, card.kind, feedbackCase(ctx, card), action, now)
+  })
+}
 export function actOnFollowup(
   ctx: Space,
   { id, version, action }: z.infer<typeof actionSchema>,
@@ -363,6 +417,7 @@ export function actOnFollowup(
     const group = match(ctx, id, version, now)
     if (!group) invalid('跟进内容已变化，请刷新后重试。', 409)
     const { card, rows } = group
+    recordFeedback(ctx, card.projectId, card.kind, feedbackCase(ctx, card), action, now)
     if (action === 'stop') {
       write(ctx, 'INSERT OR IGNORE INTO followup_muted VALUES(?,?)', card.projectId, rows[0].subject)
       // Stopping affects the subscription, not the user's dismissal history.
@@ -460,6 +515,7 @@ export function followupContext(card?: Followup) {
       repoId: card.repoId,
       memoryId: card.memoryId,
       runId: card.runId,
+      repairId: card.repairId,
       approvalId: card.approvalId,
       title: card.title,
       text: excerpt(card.text, 1000),

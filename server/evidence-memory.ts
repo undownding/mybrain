@@ -111,6 +111,7 @@ function inputs(ctx: Space, projectId: string, pulls: Snapshot[]) {
   const messages = all<Message>(
     ctx,
     `SELECT * FROM messages m WHERE role='user' AND projectId=?
+    AND NOT EXISTS (SELECT 1 FROM intervention_turns t WHERE t.messageId=m.id)
     AND NOT EXISTS (SELECT 1 FROM memories n JOIN versions v ON n.id=v.id WHERE n.sourceId=m.id)
     ORDER BY createdAt DESC LIMIT 40`,
     projectId,

@@ -32,6 +32,13 @@ export function Runs() {
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
   const keyword = search.trim().toLowerCase()
+  const repairs = data.repairs.filter(
+    (r) =>
+      (!project || r.projectId === project) &&
+      (!status || status === r.status) &&
+      (!keyword ||
+        [r.title, r.branch, r.tip, r.summary, r.stage].join(' ').toLowerCase().includes(keyword)),
+  )
   const runs = data.runs.filter(
     (r) =>
       (!project || project === r.projectId) &&
@@ -50,48 +57,99 @@ export function Runs() {
           onChange={(e) => setStatus(e.target.value)}
         >
           <option value="">全部状态</option>
-          {Object.entries(runStates).map(([key, label]) => (
+          {Object.entries({
+            ...runStates,
+            observed: '仅观察',
+            quiet: '暂未完成',
+            blocked: '需要处理',
+            stopped: '已停止',
+            integrated: '已整合',
+          }).map(([key, label]) => (
             <option value={key} key={key}>
               {label}
             </option>
           ))}
         </select>
       </div>
-      <div className="panel runList">
-        {runs.map((r) => {
-          const project = data.projects.find((p) => p.id === r.projectId)
-          const goal = r.goal.startsWith(r.title + '\n') ? r.goal.slice(r.title.length).trimStart() : r.goal
-          const preview = ((['review', 'accepted', 'failed'].includes(r.status) && r.summary) || goal)
-            .slice(0, 400)
-            .replace(/^#+\s+/, '')
-            .replaceAll('**', '')
-            .trim()
-          return (
-            <button className="entry runRow" key={r.id} onClick={() => open({ type: 'run', id: r.id })}>
-              <span className="grow">
-                <strong>{r.title}</strong>
-                {preview && preview !== r.title && <span className="runExcerpt">{preview}</span>}
-                <span className="meta">
-                  <span>
-                    <i className="dot" style={{ background: project?.color }} />
-                    {project?.name}
+      {!!repairs.length && (
+        <section className="panel runList repairRuns">
+          <h2>
+            自主修复 <small>{repairs.length}</small>
+          </h2>
+          {repairs.map((r) => {
+            const project = data.projects.find((p) => p.id === r.projectId)
+            const color = ['approval', 'review'].includes(r.status)
+              ? 'review'
+              : r.status === 'running'
+                ? 'doing'
+                : ['accepted', 'integrated'].includes(r.status)
+                  ? 'done'
+                  : ['blocked', 'interrupted'].includes(r.status)
+                    ? 'blocked'
+                    : ''
+            return (
+              <button
+                className="entry runRow"
+                key={r.id}
+                onClick={() => open({ type: 'repair', id: r.id, pid: r.projectId })}
+              >
+                <span className="grow">
+                  <strong>{r.title}</strong>
+                  <span className="runExcerpt">{r.summary}</span>
+                  <span className="meta">
+                    <span>
+                      <i className="dot" style={{ background: project?.color }} />
+                      {project?.name}
+                    </span>
+                    <time title={date(r.updatedAt, true)}>{ago(r.updatedAt)}</time>
                   </span>
-                  <time title={date(r.updatedAt, true)}>{ago(r.updatedAt)}</time>
                 </span>
-              </span>
-              <RunState status={r.status} />
-              <ChevronRight size={16} />
-            </button>
-          )
-        })}
-        {!runs.length && (
-          <Empty>
-            {data.runs.length
-              ? '没有符合条件的执行记录'
-              : '从事项中选择「交给 Codex」，确认后在这里跟踪进度。'}
-          </Empty>
-        )}
-      </div>
+                <span className={'state ' + color}>{r.stage}</span>
+                <ChevronRight size={16} />
+              </button>
+            )
+          })}
+        </section>
+      )}
+      {(!!runs.length || !repairs.length) && (
+        <div className="panel runList">
+          {runs.map((r) => {
+            const project = data.projects.find((p) => p.id === r.projectId)
+            const goal = r.goal.startsWith(r.title + '\n')
+              ? r.goal.slice(r.title.length).trimStart()
+              : r.goal
+            const preview = ((['review', 'accepted', 'failed'].includes(r.status) && r.summary) || goal)
+              .slice(0, 400)
+              .replace(/^#+\s+/, '')
+              .replaceAll('**', '')
+              .trim()
+            return (
+              <button className="entry runRow" key={r.id} onClick={() => open({ type: 'run', id: r.id })}>
+                <span className="grow">
+                  <strong>{r.title}</strong>
+                  {preview && preview !== r.title && <span className="runExcerpt">{preview}</span>}
+                  <span className="meta">
+                    <span>
+                      <i className="dot" style={{ background: project?.color }} />
+                      {project?.name}
+                    </span>
+                    <time title={date(r.updatedAt, true)}>{ago(r.updatedAt)}</time>
+                  </span>
+                </span>
+                <RunState status={r.status} />
+                <ChevronRight size={16} />
+              </button>
+            )
+          })}
+          {!runs.length && (
+            <Empty>
+              {data.runs.length || data.repairs.length
+                ? '没有符合条件的执行记录'
+                : '从事项中选择「交给 Codex」，确认后在这里跟踪进度。'}
+            </Empty>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -167,7 +225,7 @@ function RunLog({ events }: { events: RunEvent[] }) {
   )
 }
 
-function DiffView({ files }: { files: ReturnType<typeof splitDiff> }) {
+export function DiffView({ files }: { files: ReturnType<typeof splitDiff> }) {
   const [expanded, setExpanded] = useState(new Set([0]))
   if (!files.length) return <Empty>这次执行没有记录代码变更</Empty>
   const allOpen = expanded.size === files.length
@@ -222,7 +280,7 @@ function DiffView({ files }: { files: ReturnType<typeof splitDiff> }) {
   )
 }
 
-const threadUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+export const threadUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function ContextInfo({ result, repo, expanded }: { result: Detail; repo?: string; expanded: boolean }) {
   const { run, git } = result

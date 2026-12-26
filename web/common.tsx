@@ -124,6 +124,7 @@ export type Popup = {
     | 'repo'
     | 'dispatch'
     | 'run'
+    | 'repair'
     | 'memory'
     | 'search'
     | 'quick'
@@ -132,6 +133,7 @@ export type Popup = {
   id?: string
   pid?: string
   showDiff?: boolean
+  showTests?: boolean
   handoff?: { id: string; version: string }
   query?: string
   files?: File[]

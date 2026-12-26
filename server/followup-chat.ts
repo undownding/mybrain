@@ -42,7 +42,7 @@ export function clarification(ctx: Space, scope: string, text: string) {
   const ask =
     /^(?:这个|这条|它|那个|刚才那个)(?:任务|事项|提醒)?(?:现在)?(?:进展如何|怎么样了?|怎么处理|做完了吗|完成了吗|进度如何|怎么了)$/u
   if (!act.test(request) && !ask.test(request)) return
-  const cards = followupSnapshot(ctx).followups.filter((f) => f.scope === scope)
+  const cards = followupSnapshot(ctx).followups.filter((f) => f.scope === scope && f.delivery !== 'today')
   if (cards.length > 1)
     return (
       (cards.every((f) => f.runId) ? '有多个任务' : '有多条跟进') +

@@ -468,6 +468,11 @@ export function chatTools(
     if (seen.has(key)) return seen.get(key)
     try {
       if (reply) {
+        if (
+          reply.repairId &&
+          (isRelease(name) || ['dispatch_task', 'run_action', 'switch_branch'].includes(name))
+        )
+          invalid('请从自主修复卡片查看变更、补充要求或验收，不能另派任务或修改主工作区。')
         const args = parsed.data
         if (
           (args.projectId && args.projectId !== reply.projectId) ||

@@ -114,7 +114,9 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
   const needs = data.runs.filter(
     (r) => ['approval', 'proposed'].includes(r.status) && !data.followedRuns.includes(r.id),
   )
-  const ongoing = data.runs.some((r) => r.status === 'running')
+  const ongoing =
+    data.runs.some((r) => r.status === 'running') || data.repairs.some((r) => r.status === 'running')
+  const visibleCount = data.followups.filter((c) => c.delivery !== 'today').length
   const recent = [
     ...data.issues.map((i) => ({
       id: i.id,
@@ -146,8 +148,8 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
   const target = data.projects[0]
   const brief = !target
     ? '我是白龙，今天想先做点什么？'
-    : data.followups.length
-      ? '有 ' + data.followups.length + ' 条跟进等你查看，已收在今日概览。'
+    : visibleCount
+      ? '有 ' + visibleCount + ' 条跟进等你查看，已收在今日概览。'
       : needs.length
         ? '有 ' + needs.length + ' 个执行请求在等你确认。'
         : follow

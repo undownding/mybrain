@@ -1,3 +1,4 @@
+import { issueRepair } from './repair-policy.ts'
 import { z } from 'zod'
 import { all, one, tx, write, settings } from './db.ts'
 import { invalid } from './ext-policy.ts'
@@ -348,9 +349,11 @@ export const workspaceTools: OpTool[] = [
       if (project(c, p.projectId).name !== name) invalid('项目名称已变化。')
       checkPR(c, p.projectId, p.prUrl)
       if (duplicateIssue(c.ctx, p.projectId, p.title)) invalid('同名事项已存在。')
+      const issueId = insertIssue(c.ctx, p)
+      issueRepair(c.ctx, issueId)
       return {
         message: '已在「' + name + '」创建事项。',
-        issueId: insertIssue(c.ctx, p),
+        issueId,
         projectId: p.projectId,
       }
     },
@@ -399,6 +402,8 @@ export const workspaceTools: OpTool[] = [
       unchanged([old, project(c, old.projectId).name, settings(c.ctx).timezone], baseline)
       checkPR(c, old.projectId, changes.prUrl)
       updateIssue(c.ctx, changes)
+      if (changes.title !== undefined || changes.body !== undefined || changes.todos !== undefined)
+        issueRepair(c.ctx, changes.id)
       return { issueId: old.id, message: '事项已更新', status: changes.status ?? old.status }
     },
   },

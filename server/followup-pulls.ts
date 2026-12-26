@@ -1,3 +1,4 @@
+import { issueRepair } from './repair-policy.ts'
 import { randomUUID } from 'node:crypto'
 import type { Issue, Pull, Repo, Space } from './contracts.ts'
 import { all, one, settings, tx, write } from './db.ts'
@@ -127,6 +128,11 @@ function observe(ctx: Space, watch: Watch, pr: Pull, now: number) {
     evidenceSnippet(pr.body, 4000),
     old.id,
   )
+  if (pr.state === 'merged' && pr.mergeSha) {
+    write(ctx, 'INSERT OR REPLACE INTO repair_merges VALUES(?,?,?)', old.id, pr.mergeSha, now)
+    // Only the user's own recorded failure can authorize a reproduction.
+    if (old.state === 'open') issueRepair(ctx, old.issueId, now)
+  }
   if (old.state === 'open' && pr.state === 'merged') {
     write(
       ctx,

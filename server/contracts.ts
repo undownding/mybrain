@@ -88,6 +88,7 @@ export type Suggestion = {
   kind: string
 }
 export type Pull = {
+  mergeSha?: string
   slug: string
   number: number
   title: string
@@ -153,6 +154,7 @@ export type Run = {
 }
 export type RunEvent = { id: number; runId: string; kind: string; text: string; createdAt: number }
 export type FollowupKind =
+  | 'repair'
   | 'approval'
   | 'blocked'
   | 'failed'
@@ -164,6 +166,9 @@ export type FollowupKind =
   | 'conflict'
 export type Followup = {
   id: string
+  repairId?: string
+  delivery?: 'today'
+  detail?: 'brief' | 'tests' | 'full'
   version: string
   projectId: string
   scope: string
@@ -188,6 +193,7 @@ export type FollowupRef = {
   followupAction?: 'continue' | 'integrate' | 'retest'
 }
 export type AgentRequest = {
+  repair?: boolean
   ctx: Space
   repo: Repo
   run: Run
@@ -197,6 +203,9 @@ export type AgentRequest = {
   approve: (description: string) => Promise<boolean>
 }
 export type AppData = {
+  preferences: InterventionPreference[]
+  repairPolicies: RepairPolicy[]
+  repairs: RepairSummary[]
   followups: Followup[]
   followedRuns: string[]
   followupProjects: { projectId: string; watching: number; retrying: number; checkedAt: number }[]
@@ -213,4 +222,74 @@ export type AppData = {
   connected: boolean
   github: boolean
   now: number
+}
+
+export type PreferenceKind = 'merged' | 'progress' | 'conflict' | 'integration' | 'repair' | 'discovery'
+export type PreferenceValue = 'today' | 'later' | 'normal' | 'night' | 'brief' | 'tests' | 'full'
+export type InterventionPreference = {
+  id: string
+  projectId: string
+  kind: PreferenceKind
+  value: PreferenceValue
+  origin: 'explicit' | 'learned' | 'manual'
+  universal: boolean
+  updatedAt: number
+  evidence: { action: string; quote: string; at: number }[]
+}
+export type RepairPolicy = {
+  projectId: string
+  repoId: string
+  mode: 'observe' | 'auto'
+  branch: string
+  recipe: 'pnpm' | 'bun' | 'cargo'
+  commands: string[]
+  download: boolean
+  generation: string
+}
+export type RepairSummary = {
+  id: string
+  projectId: string
+  repoId: string
+  title: string
+  status:
+    | 'observed'
+    | 'queued'
+    | 'running'
+    | 'approval'
+    | 'review'
+    | 'blocked'
+    | 'quiet'
+    | 'stopped'
+    | 'accepted'
+    | 'integrated'
+    | 'discarded'
+    | 'interrupted'
+  stage: string
+  summary: string
+  branch: string
+  baseRef: string
+  baseSha: string
+  tip: string
+  createdAt: number
+  updatedAt: number
+  revision: number
+}
+export type TestReceipt = {
+  phase: 'baseline' | 'reproduction' | 'verification' | 'regression' | 'prepare'
+  command: string
+  code: number | null
+  elapsed: number
+  output: string
+  tree: string
+}
+export type RepairDetails = RepairSummary & {
+  canContinue: boolean
+  issueId: string | null
+  goal: string
+  worktree: string | null
+  threadId: string | null
+  diff: string
+  receipts: TestReceipt[]
+  events: { at: number; text: string }[]
+  approval: { id: string; description: string; expiresAt: number; decision?: boolean } | null
 }

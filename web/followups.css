@@ -259,3 +259,39 @@
     font-size: 11px;
   }
 }
+
+.followupSettings + .followupSettings {
+  margin-top: 16px;
+}
+.preferenceRule {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 16px;
+  overflow-wrap: anywhere;
+}
+.preferenceRule > small {
+  display: block;
+  margin: 6px 0;
+}
+.preferenceRule select {
+  width: min(100%, 240px);
+}
+.feedbackButtons {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.feedbackButtons button {
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: var(--wash);
+}
+.feedbackButtons button[aria-pressed='true'],
+.feedbackButtons button:hover {
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}

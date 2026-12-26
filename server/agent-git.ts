@@ -81,7 +81,7 @@ async function verifyTree(repo: Repo, tree: string) {
     throw new Error('工作树与仓库登记信息不匹配')
 }
 
-export async function worktree(ctx: Space, repo: Repo, run: Run, revision = 'HEAD') {
+export async function worktree(ctx: Space, repo: Repo, run: Run, revision = 'HEAD', repairBranch?: string) {
   const tree = directory(ctx, repo, run)
   await verifyRepo(repo)
   if (run.worktree || run.threadId) {
@@ -89,7 +89,14 @@ export async function worktree(ctx: Space, repo: Repo, run: Run, revision = 'HEA
   } else {
     await mkdir(dirname(tree), { recursive: true, mode: 0o700 })
     if ((await realpath(dirname(tree))) !== dirname(tree)) throw new Error('工作目录不能是符号链接')
-    await git(repo.path, ['worktree', 'add', '--detach', tree, revision])
+    if (repairBranch && !/^bailong\/fix-[0-9a-f-]{12}$/.test(repairBranch)) throw Error('临时分支名无效。')
+    await git(repo.path, [
+      'worktree',
+      'add',
+      ...(repairBranch ? ['-b', repairBranch] : ['--detach']),
+      tree,
+      revision,
+    ])
   }
   await verifyTree(repo, tree)
   return tree

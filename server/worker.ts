@@ -4,6 +4,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { rootDir } from './db.ts'
 import { openWorkbench } from './workbench.ts'
 import { enableGithubCli } from './evidence-github.ts'
+import { runNextRepair } from './repair-worker.ts'
+import { recoverRepairs } from './repair-state.ts'
 import { recover, runNext } from './tasks.ts'
 import { tick } from './evidence.ts'
 import { publishDueReminders, deliverReminderPush } from './ops-reminders.ts'
@@ -23,6 +25,7 @@ lock.listen('\0mybrain-' + createHash('sha256').update(rootDir).digest('hex'), (
   enableGithubCli()
   const ctx = openWorkbench()
   recover(ctx)
+  recoverRepairs(ctx)
   async function loop(fn: () => Promise<unknown>, delay: number, name: string) {
     for (;;) {
       try {
@@ -33,7 +36,13 @@ lock.listen('\0mybrain-' + createHash('sha256').update(rootDir).digest('hex'), (
       await sleep(delay)
     }
   }
-  void loop(() => runNext(ctx), 1200, 'Codex')
+  void loop(
+    async () => {
+      if (!(await runNext(ctx))) await runNextRepair(ctx)
+    },
+    1200,
+    'Codex',
+  )
   void loop(async () => publishTaskFollowups(ctx), 5000, '任务跟进')
   void loop(() => checkIntegrations(ctx), 60_000, '验收后核对')
   void loop(() => pollFollowupPulls(ctx), 60_000, '关注的 PR')

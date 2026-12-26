@@ -1,3 +1,20 @@
+import { actOnRepair, repairActionSchema, repairLookup } from './repair-actions.ts'
+import {
+  repairDetails,
+  repairSnapshot,
+  messageRepair,
+  issueRepair,
+  repairPolicySchema,
+  repairRef,
+  setRepairPolicy,
+  repairSetup,
+} from './repair-policy.ts'
+import {
+  interventionPreferences,
+  changePreference,
+  preferenceSchema,
+  preferenceMessage,
+} from './intervention-preferences.ts'
 import {
   id,
   title,
@@ -55,6 +72,8 @@ export function snapshot(ctx: Space): AppData {
   cfg.mcp = cfg.mcp.map(({ name, projectId, enabled, tools }) => ({ name, projectId, enabled, tools }))
   return {
     ...followups.followupSnapshot(ctx),
+    preferences: interventionPreferences(ctx),
+    ...repairSnapshot(ctx),
     projects: all(ctx, 'SELECT * FROM projects ORDER BY updatedAt DESC'),
     repos: all(ctx, 'SELECT * FROM repos'),
     issues: issuesWithDetails(ctx),
@@ -210,8 +229,14 @@ export async function converse(
     })
   }
   const card = source.followup?.card
+  const preference =
+    !files.length &&
+    !opt.followup?.followupAction &&
+    preferenceMessage(ctx, projectId, source.sourceId, text, card)
   const question = !card && !files.length && clarification(ctx, projectId, text)
-  if (card && opt.followup?.followupAction) {
+  if (preference) {
+    answer = preference
+  } else if (card && opt.followup?.followupAction) {
     answer = await previewFollowup(session, card, opt.followup.followupAction, text)
   } else if (question) {
     answer = question
@@ -310,6 +335,13 @@ export async function converse(
       answer = '跟进内容已变化，请查看最新记录。'
       discardProposals(ctx, projectId, source.sourceId)
     }
+    if (
+      !preference &&
+      !files.length &&
+      !opt.followup?.followupAction &&
+      (!card || followups.currentFollowup(ctx, projectId, source.sourceId))
+    )
+      messageRepair(ctx, projectId, source.sourceId, text, card)
     const reply = insertMessage(ctx, projectId, 'assistant', answer, mood)
     bindOperations(ctx, projectId, source.sourceId, reply)
     if (log.length) write(ctx, 'INSERT INTO project_activities VALUES(?,?)', reply, JSON.stringify(log))
@@ -348,6 +380,12 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
   post('/discovery/preview', z.object({}).strict(), (ctx) => previewDiscovery(ctx))
   post('/discovery/import', z.unknown(), (ctx, body) => importDiscovery(ctx, body))
   app.get(api + '/today', (r) => snapshot(resolve(r)))
+  post('/repairs/action', repairActionSchema, actOnRepair)
+  post('/repairs/detail', repairLookup, (ctx, v) => repairDetails(ctx, v.id, v.projectId))
+  post('/repairs/setup', repairRef, repairSetup)
+  post('/repairs/policy', repairPolicySchema, setRepairPolicy)
+  post('/followups/feedback', followups.feedbackSchema, followups.giveFeedback)
+  post('/followups/preference', preferenceSchema, changePreference)
   post('/followups/project', followups.projectSchema, followups.setFollowupProject)
   post('/followups/action', followups.actionSchema, followups.actOnFollowup)
   post('/followups/resume', followups.resumeSchema, followups.resumeFollowup)
@@ -381,6 +419,7 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
     return tx(ctx, () => {
       const id = insertIssue(ctx, issue)
       editIssueFiles(ctx, id, files)
+      issueRepair(ctx, id)
       return { id }
     })
   })
@@ -396,7 +435,10 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
       if (expectedUpdatedAt !== undefined && old.updatedAt !== expectedUpdatedAt)
         fail('事项已更新，请刷新后再编辑。', 409)
       editIssueFiles(ctx, issue.id, files, removeAttachmentIds)
-      return updateIssue(ctx, issue)
+      const result = updateIssue(ctx, issue)
+      if (issue.title !== undefined || issue.body !== undefined || issue.todos !== undefined)
+        issueRepair(ctx, issue.id)
+      return result
     })
   })
   post('/issues/todo', todoPatch, toggleTodo)

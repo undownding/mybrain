@@ -21,6 +21,7 @@ import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
 import type { Space } from './contracts.ts'
 import { one, openSpace, privateDir, rootDir, settings, tx, write } from './db.ts'
+import { forgetPreference } from './intervention-preferences.ts'
 import { forget } from './domain.ts'
 
 type Source = Pick<Space, 'scope' | 'dir'>
@@ -29,6 +30,12 @@ const nonceLength = 12,
   tagLength = 16
 const archivePattern = /^(\d{4}-\d{2}-\d{2})(?:-[0-9a-f-]{36})?\.mbkp$/
 const journalRow = z.object({
+  preference: z
+    .object({
+      kind: z.enum(['merged', 'progress', 'conflict', 'integration', 'repair', 'discovery']),
+      aspect: z.enum(['detail', 'delivery']),
+    })
+    .optional(),
   key: z.string().min(1),
   at: z.number().int(),
   projectId: z.string().optional(),
@@ -165,6 +172,7 @@ function unpack(ctx: Space) {
       (SELECT issueId FROM runs WHERE status IN ('running','queued','approval'));
     UPDATE runs SET status='interrupted' WHERE status IN ('running','queued','approval');
     UPDATE approvals SET decision=0 WHERE decision IS NULL;
+    DELETE FROM repair_policies;
     UPDATE jobs SET state='interrupted' WHERE state='running';
     VACUUM;
   `)
@@ -174,8 +182,13 @@ function replay(ctx: Space, log: string) {
   tx(ctx, () => {
     for (const row of log.split('\n')) {
       if (!row) continue
-      const { key, at, sourceId, projectId } = journalRow.parse(JSON.parse(row))
+      const { key, at, sourceId, projectId, preference } = journalRow.parse(JSON.parse(row))
       if (one(ctx, 'SELECT 1 FROM forgotten WHERE id=?', key)) continue
+      if (preference && projectId) {
+        forgetPreference(ctx, projectId, preference.kind, preference.aspect, at)
+        write(ctx, 'INSERT INTO forgotten VALUES(?,?)', key, at)
+        continue
+      }
       // A source message may predate the generated memory and its deletion.
       if (
         sourceId &&

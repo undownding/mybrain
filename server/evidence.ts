@@ -1,3 +1,4 @@
+import { dreamPreferences } from './intervention-preferences.ts'
 import type { Space, Project, Issue, Message, Settings } from './contracts.ts'
 import { all, one, secret, settings, tx, write } from './db.ts'
 import { collectPulls, DAY, ghStatus, WEEK, type Fetcher, type Snapshot } from './evidence-github.ts'
@@ -397,6 +398,7 @@ async function consolidate(ctx: Space, now: number, config: Settings, hooks: Hoo
   }
   for (const project of all<Project>(ctx, 'SELECT * FROM projects')) {
     const data = projectEvidence(ctx, project.id, now)
+    await dreamPreferences(ctx, project.id, now, config.dream ? model : undefined)
     await dream(ctx, project, data.errors.length ? [] : data.pulls, config, now, model)
   }
 }

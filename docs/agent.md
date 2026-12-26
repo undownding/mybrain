@@ -97,11 +97,15 @@
 
 用运行 Worker 的系统账号执行 `codex login status`，确认已通过 ChatGPT 登录。如有必要，运行 `codex login` 并选择 ChatGPT。Worker 启动本机 [Codex App Server](https://developers.openai.com/codex/app-server/) 并检查登录方式。Codex 自行管理登录凭据，使用内置 `openai` 提供方和本机模型配置。任务不读取工作台的订阅令牌或模型设置。未登录或仅配置了 API Key 时，任务会停止并提示登录。确认该账号可以接收任务内容及仓库代码后再派工。
 
-Worker 每次启动或继续任务时，都会从服务 PATH 的绝对目录解析 `codex`，给沙箱单独授予实际可执行文件的只读权限。Node 同目录下的单文件版 `pnpm` 也可用于任务，主机的依赖目录和包缓存不会随之共享。Linux 会先用任务权限运行 `git rev-parse --verify HEAD^{commit}` 自检，失败时不会把任务发送给模型。若出现 `bwrap: execvp …/codex`，请确认服务 PATH 中的 `codex` 指向原生程序或其符号链接。修复后在「执行记录」打开原任务并点击「继续执行」。无需开放整个用户目录或关闭沙箱。
+Worker 每次启动或继续任务时，都会从服务 PATH 的绝对目录解析 `codex`，给沙箱单独授予实际可执行文件的只读权限。手动和自主任务共用主机上已安装的 Node、单文件版 `pnpm`、Bun、Cargo 和 rustc。即使服务 PATH 很短，Worker 也会查找 `$BUN_INSTALL/bin`、`$CARGO_HOME/bin` 和默认安装目录。通过 rustup 查询本机已有的编译器时关闭自动安装，使用实际的工具链目录，不重新安装 rustup 或编译器。非默认路径需在服务环境显式设置。Linux 会先用任务权限运行 `git rev-parse --verify HEAD^{commit}` 自检，失败时不会把任务发送给模型。若出现 `bwrap: execvp …/codex`，请确认服务 PATH 中的 `codex` 指向原生程序或其符号链接。修复后在「执行记录」打开原任务并点击「继续执行」。无需开放整个用户目录或关闭沙箱。
 
 Worker 使用服务账号的 [`CODEX_HOME`](https://developers.openai.com/codex/config-advanced/#config-and-state-locations)，默认是该账号的 `~/.codex`。Codex 按自身规则加载主机上的 Skills 和 MCP。工作台的[项目授权](extensions.md#添加-skills-和-mcp)只供白龙对话使用。
 
 任务的登录方式限制和沙箱配置只对本次进程生效，Worker 不覆盖主机上的 `config.toml`。执行期间禁用 Codex 的 hooks 和 `notify` 命令。沙箱允许只读访问主机上已启用的技能目录。确认派工前请检查主机上的扩展，尤其是能以服务账号权限运行程序或访问外部系统的 MCP 服务。命令沙箱的联网限制不约束这些服务。
+
+[自主修复](bailong-proactive.md#自主修复)单独按仓库授权，使用命名本地分支和独立测试进程。仅依赖准备步骤可读取受限的宿主缓存。Codex 命令和执行测试的脚本不直接挂载整份缓存、主机 HOME、原工作区或包源登录文件。
+
+以下为手动派工流程。
 
 1. 项目绑定本地 Git 仓库后，在事项中点击「交给 Codex」，或在已连接的白龙对话中输入「让 Codex 修复……并运行测试」，核对目标、仓库、原事项、验收条件和共享资料后确认。优先复用已有事项。需要新建时，卡片会说明。任务可引用已允许分享的文档摘录和去元数据的 WebP 预览。
 2. Worker 从指定基线创建独立的 detached worktree。默认使用首次执行时的本地 HEAD，主仓库中未提交的修改不会进入任务。继续执行会重用工作树。首次继续使用旧版订阅授权的任务时，Codex 会从原会话历史创建新会话。工作台会保存新的会话 ID，后续继续时复用该 ID。原会话保留。

@@ -1,0 +1,165 @@
+.repairRepo {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.repairRepo .heading strong {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.repairRepo p {
+  font-size: 13px;
+}
+.repairRepo > small {
+  display: block;
+  margin: 5px 0 10px;
+}
+.repairFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 14px;
+  margin-bottom: 10px;
+}
+.repairForm label {
+  margin: 0;
+  font-size: 14px;
+}
+.repairForm fieldset {
+  margin: 16px 0;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.repairForm legend {
+  padding: 0 5px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.repairForm fieldset label,
+.repairForm .repairDownload {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  line-height: 1.6;
+}
+.repairForm input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--primary);
+}
+.repairForm .repairDownload {
+  align-items: flex-start;
+}
+.repairDownload input {
+  margin-top: 3px;
+}
+.repairRuns h2 {
+  margin-top: 17px;
+}
+.repairRuns .state {
+  white-space: normal;
+  max-width: 33%;
+  text-align: center;
+}
+.repairModal p {
+  white-space: pre-wrap;
+}
+.repairModal .runByline {
+  white-space: nowrap;
+}
+.repairModal .runInfo {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.repairModal .runInfo p + p {
+  margin-top: 6px;
+}
+.repairModal .runInfo code {
+  user-select: all;
+}
+.repairReceipts summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  padding: 10px 0;
+  flex-wrap: wrap;
+}
+.repairReceipts details + details {
+  border-top: 1px solid var(--line);
+}
+.repairReceipts .added {
+  color: var(--green);
+}
+.repairReceipts summary code {
+  font-size: 13px;
+}
+.repairReceipts summary span {
+  margin-left: auto;
+  font-size: 13px;
+}
+.repairReceipts details[open] svg {
+  transform: rotate(90deg);
+}
+.repairReceipts pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  font-size: 12px;
+  background: var(--wash);
+  border-radius: 8px;
+  margin: 6px 0 14px;
+}
+.repairControls {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+}
+.repairControls:not(:has(.followupActions:empty)) {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.repairControls .runCriteria p {
+  margin: 6px 0;
+}
+.repairControls .followupActions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.repairControls textarea {
+  min-height: 64px;
+  max-height: 120px;
+}
+.repairControls .runApproval {
+  max-height: 160px;
+  overflow: auto;
+}
+@media (max-width: 640px) {
+  .repairControls .followupActions {
+    gap: 5px;
+  }
+  .repairModal .runTabs.tabs {
+    gap: 12px;
+  }
+  .repairForm fieldset label {
+    min-height: 39px;
+  }
+}
+
+.repairRef {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  margin: 8px 0 6px;
+  font-size: 12px;
+  color: var(--green);
+}
+.repairRef code {
+  user-select: all;
+}

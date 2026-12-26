@@ -159,6 +159,9 @@ function App() {
       result.followedRuns ??= []
       result.followupProjects ??= []
       result.followupMuted ??= []
+      result.preferences ??= []
+      result.repairPolicies ??= []
+      result.repairs ??= []
       load(result)
       setState('ready')
     }
@@ -414,7 +417,9 @@ function App() {
               </button>
               <button className="icon bell" aria-label="提醒" onClick={() => open({ type: 'notices' })}>
                 <Bell />
-                {(pending > 0 || data.suggestions.length > 0 || data.followups.length > 0) && <i />}
+                {(pending > 0 ||
+                  data.suggestions.length > 0 ||
+                  data.followups.some((c) => c.delivery !== 'today')) && <i />}
               </button>
               {isToday ? (
                 <button

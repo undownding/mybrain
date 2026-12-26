@@ -10,6 +10,7 @@ import {
   Clock3,
   Ellipsis,
   FileCheck2,
+  GitBranch,
   GitMerge,
   GitPullRequest,
   Link2,
@@ -17,12 +18,15 @@ import {
   ShieldQuestion,
   X,
 } from 'lucide-react'
-import type { Followup, FollowupRef, Project } from '../server/contracts'
+import type { Followup, FollowupRef, Project, RepairSummary } from '../server/contracts'
 import { ago, useUI } from './common'
 import type { useChatAttachments } from './ChatAttachments'
+import { FeedbackButtons, InterventionPreferences } from './InterventionPreferences'
+import { RepairSettings } from './RepairSettings'
 import './followups.css'
 
 const kinds = {
+  repair: ['自主修复', FileCheck2],
   approval: ['等待审批', ShieldQuestion],
   blocked: ['任务受阻', CircleAlert],
   failed: ['执行失败', CircleAlert],
@@ -33,7 +37,12 @@ const kinds = {
   integration: ['待整合', GitMerge],
   conflict: ['决策待核对', CircleAlert],
 } as const
-function kindInfo(card: Followup) {
+function kindInfo(card: Followup, repair?: RepairSummary) {
+  if (card.kind === 'repair' && repair) {
+    if (repair.status === 'review') return ['修复完成 · 等你验收', FileCheck2] as const
+    if (repair.status === 'quiet') return [repair.stage, CircleAlert] as const
+    return ['自主修复 · ' + repair.stage, CircleAlert] as const
+  }
   if (card.kind === 'progress' && card.issueId) return ['事项有进展', Link2] as const
   return kinds[card.kind]
 }
@@ -41,17 +50,21 @@ type Action = FollowupRef['followupAction']
 const actionName = { continue: '补充并继续', integrate: '预览整合', retest: '拟定补测' }
 type Respond = (card: Followup, action?: Action) => void
 
-export function FollowupLinks() {
+export function FollowupLinks({ notices = false }: { notices?: boolean } = {}) {
   const { data, focusFollowup } = useUI()
-  if (!data.followups.length) return null
+  const links = data.followups.filter((c) => !notices || c.delivery !== 'today')
+  if (!links.length) return null
   return (
     <section className="followupLinks" aria-label="白龙跟进">
       <h2>
         <BellRing size={17} />
-        白龙跟进 <small>{data.followups.length}</small>
+        白龙跟进 <small>{links.length}</small>
       </h2>
-      {data.followups.map((card) => {
-        const [label, Icon] = kindInfo(card)
+      {links.map((card) => {
+        const [label, Icon] = kindInfo(
+          card,
+          card.repairId ? data.repairs.find((r) => r.id === card.repairId) : undefined,
+        )
         return (
           <button className="entry" key={card.id} onClick={() => focusFollowup(card)}>
             <Icon size={17} />
@@ -59,6 +72,7 @@ export function FollowupLinks() {
               <b>{card.title}</b>
               <small>
                 {data.projects.find((p) => p.id === card.projectId)?.name} · {label}
+                {card.delivery === 'today' ? ' · 仅今日' : ''}
               </small>
             </span>
             <ChevronRight size={16} />
@@ -77,6 +91,13 @@ export function FollowupSettings({ project }: { project: Project }) {
   const enabled = !!watch
   const muted = data.followupMuted.filter((m) => m.projectId === projectId)
   async function change(path: string, body: object, message: string) {
+    if (
+      path === 'project' &&
+      enabled &&
+      data.repairPolicies.some((p) => p.projectId === projectId) &&
+      !confirm('关闭主动发现将撤销本项目的所有仓库授权，并停止排队或执行中的自主修复。继续吗？')
+    )
+      return
     setBusy(true)
     try {
       await save('/followups/' + path, body, message)
@@ -85,71 +106,78 @@ export function FollowupSettings({ project }: { project: Project }) {
     }
   }
   return (
-    <section className="panel pad followupSettings">
-      <div className="heading">
-        <h2>
-          <BellRing size={18} />
-          主动发现
-        </h2>
-        <button
-          role="switch"
-          aria-label="开启本项目主动发现"
-          aria-checked={enabled}
-          disabled={busy}
-          onClick={() =>
-            change(
-              'project',
-              { projectId, enabled: !enabled },
-              enabled ? '已暂停主动发现' : '已开启主动发现',
-            )
-          }
-        >
-          <i />
-          {enabled ? '已开启' : '已关闭'}
-        </button>
-      </div>
-      <p>白龙会主动交接你已交办的任务，包括审批、受阻和待验收结果。</p>
-      <p>
-        开启后，每天 08:00–23:00（{data.settings.timezone}）约每 15 分钟检查事项中明确关联的
-        PR，合并后核对验收记录。
-      </p>
-      <p>
-        白龙也会在验收 30 分钟后核对未整合的变更，并将新导入的 Codex 进展与项目备忘、事项和历史决策对照。
-      </p>
-      <p>需要判断语义时，会把相关原文片段和摘要交给已连接的 ChatGPT。不会自动派工、提交或推送。</p>
-      {watch && (
-        <div className="followupStatus" role="status">
-          {watch.watching
-            ? '关注中 · ' + watch.watching + ' 个 PR'
-            : '在未完成事项中添加已绑定仓库的完整 PR 链接，即可关注合并进展。'}
-          {!!watch.checkedAt && <small>上次核对 · {ago(watch.checkedAt)}</small>}
-          {!data.github ? (
-            <small>尚未连接 GitHub，请检查 gh 登录或设置中的只读令牌。</small>
-          ) : (
-            !!watch.retrying && <small>{watch.retrying} 个 PR 暂时无法核对，稍后会自动重试。</small>
-          )}
+    <>
+      <section className="panel pad followupSettings">
+        <div className="heading">
+          <h2>
+            <BellRing size={18} />
+            主动发现
+          </h2>
+          <button
+            role="switch"
+            aria-label="开启本项目主动发现"
+            aria-checked={enabled}
+            disabled={busy}
+            onClick={() =>
+              change(
+                'project',
+                { projectId, enabled: !enabled },
+                enabled ? '已暂停主动发现' : '已开启主动发现',
+              )
+            }
+          >
+            <i />
+            {enabled ? '已开启' : '已关闭'}
+          </button>
         </div>
-      )}
-      {!data.settings.codexSessions && <p>目前未开启「整理 Codex 会话」，不会从外部会话发现新进展。</p>}
-      {!data.connected && <p>未连接 ChatGPT，仅显示本地能够核实的结果。</p>}
-      {!!muted.length && (
-        <div className="mutedList">
-          <b>已停止跟进</b>
-          {muted.map((m) => (
-            <div className="entry" key={m.subject}>
-              <span className="grow">{m.title}</span>
-              <button
-                className="textBtn"
-                disabled={busy}
-                onClick={() => change('resume', { subject: m.subject, projectId }, '已恢复跟进')}
-              >
-                恢复跟进
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
+        <p>白龙会主动交接你已交办的任务，包括审批、受阻和待验收结果。</p>
+        <p>
+          开启后，每天 08:00–23:00（{data.settings.timezone}）约每 15 分钟检查事项中明确关联的
+          PR，合并后核对验收记录。
+        </p>
+        <p>
+          白龙也会在验收 30 分钟后核对未整合的变更，并将新导入的 Codex 进展与项目备忘、事项和历史决策对照。
+        </p>
+        <p>
+          需要判断语义时，会把相关原文片段和摘要交给已连接的
+          ChatGPT。此开关仅授权发现与提醒。自主修复需为仓库单独开启。
+        </p>
+        {watch && (
+          <div className="followupStatus" role="status">
+            {watch.watching
+              ? '关注中 · ' + watch.watching + ' 个 PR'
+              : '在未完成事项中添加已绑定仓库的完整 PR 链接，即可关注合并进展。'}
+            {!!watch.checkedAt && <small>上次核对 · {ago(watch.checkedAt)}</small>}
+            {!data.github ? (
+              <small>尚未连接 GitHub，请检查 gh 登录或设置中的只读令牌。</small>
+            ) : (
+              !!watch.retrying && <small>{watch.retrying} 个 PR 暂时无法核对，稍后会自动重试。</small>
+            )}
+          </div>
+        )}
+        {!data.settings.codexSessions && <p>目前未开启「整理 Codex 会话」，不会从外部会话发现新进展。</p>}
+        {!data.connected && <p>未连接 ChatGPT，仅显示本地能够核实的结果。</p>}
+        {!!muted.length && (
+          <div className="mutedList">
+            <b>已停止跟进</b>
+            {muted.map((m) => (
+              <div className="entry" key={m.subject}>
+                <span className="grow">{m.title}</span>
+                <button
+                  className="textBtn"
+                  disabled={busy}
+                  onClick={() => change('resume', { subject: m.subject, projectId }, '已恢复跟进')}
+                >
+                  恢复跟进
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+      <RepairSettings projectId={projectId} enabled={enabled} />
+      <InterventionPreferences projectId={projectId} />
+    </>
   )
 }
 
@@ -161,7 +189,8 @@ function FollowupCard({ card, respond, busy }: { card: Followup; respond: Respon
   useLayoutEffect(() => {
     if (more) options.current?.scrollIntoView({ block: 'nearest' })
   }, [more])
-  const [label, Icon] = kindInfo(card)
+  const repair = card.repairId ? data.repairs.find((r) => r.id === card.repairId) : undefined
+  const [label, Icon] = kindInfo(card, repair)
   const { id, version, kind } = card
   const urgent = kind === 'approval'
   const project = data.projects.find((p) => p.id === card.projectId)
@@ -218,10 +247,25 @@ function FollowupCard({ card, respond, busy }: { card: Followup; respond: Respon
         </time>
       </div>
       <h3>{card.title}</h3>
-      <p>{card.text}</p>
+      {card.detail === 'brief' && card.text.length > 75 ? (
+        <details className="followupProof">
+          <summary>{card.text.slice(0, 75)}…</summary>
+          <p>{card.text}</p>
+        </details>
+      ) : (
+        <p>{card.text}</p>
+      )}
+      {repair?.status === 'review' && repair.tip && (
+        <div className="repairRef">
+          <GitBranch size={14} />
+          <code>{repair.branch}</code>
+          <code>{repair.tip.slice(0, 12)}</code>
+        </div>
+      )}
       {!!card.evidence.length && (
         <details
           className="followupProof"
+          open={card.detail === 'full' || (card.detail === 'tests' && kind === 'repair') || undefined}
           onToggle={(e) => {
             if (e.currentTarget.open)
               e.currentTarget.closest('article')?.scrollIntoView({ block: 'nearest' })
@@ -247,6 +291,40 @@ function FollowupCard({ card, respond, busy }: { card: Followup; respond: Respon
         </details>
       )}
       <div className="followupActions">
+        {card.repairId && (
+          <>
+            <button
+              className="btn"
+              onClick={() =>
+                open({
+                  type: 'repair',
+                  id: card.repairId,
+                  pid: card.projectId,
+                  showDiff: !urgent && card.hasDiff,
+                  handoff: { id, version },
+                })
+              }
+            >
+              {urgent ? '查看审批' : card.hasDiff ? '查看变更' : '执行详情'}
+            </button>
+            {!urgent && (
+              <button
+                className="textBtn"
+                onClick={() =>
+                  open({
+                    type: 'repair',
+                    id: card.repairId,
+                    pid: card.projectId,
+                    showTests: true,
+                    handoff: { id, version },
+                  })
+                }
+              >
+                查看测试
+              </button>
+            )}
+          </>
+        )}
         {card.runId && (
           <button
             className="btn"
@@ -292,6 +370,7 @@ function FollowupCard({ card, respond, busy }: { card: Followup; respond: Respon
       </div>
       {more && (
         <div className="followupActions followupMore" ref={options}>
+          <FeedbackButtons card={card} key={id + version} />
           {(!card.expiresAt || card.expiresAt - data.now > 60_000) && (
             <button className="textBtn" disabled={working} onClick={() => handle('snooze')}>
               <Clock3 />
@@ -325,6 +404,13 @@ export function useFollowupChat(
   const { data, focusedFollowup, focusFollowup, notify, open } = useUI()
   const [ref, select] = useState<FollowupRef>()
   const displayed = useRef(new Set<string>())
+  const [opened, setOpened] = useState<string>()
+  useLayoutEffect(() => {
+    setOpened(undefined)
+  }, [scope])
+  useLayoutEffect(() => {
+    if (focusedFollowup) setOpened(focusedFollowup)
+  }, [scope, focusedFollowup])
   const cards = data.followups.filter((c) => c.scope === scope && (!c.expiresAt || c.expiresAt > data.now))
   const card = cards.find((c) => c.id === ref?.followupId && c.version === ref?.version)
   const action = ref?.followupAction
@@ -332,7 +418,12 @@ export function useFollowupChat(
   const active = focusedFollowup
   const hold = busy || scrolled || !!draft || !!attachments.files.length
   const shown = cards
-    .filter((c) => ready && (!hold || displayed.current.has(c.id) || c.id === active))
+    .filter(
+      (c) =>
+        ready &&
+        (c.delivery !== 'today' || c.id === active || c.id === opened || ref?.followupId === c.id) &&
+        (!hold || displayed.current.has(c.id) || c.id === active),
+    )
     .sort((a, b) => a.createdAt - b.createdAt)
   const key = shown.map((c) => c.id).join(',')
   useLayoutEffect(() => {
@@ -414,8 +505,9 @@ export function useFollowupChat(
             className="followupWaiting"
             onClick={() =>
               open({
-                type: 'run',
-                id: waiting.runId,
+                type: waiting.repairId ? 'repair' : 'run',
+                id: waiting.repairId || waiting.runId,
+                pid: waiting.projectId,
                 handoff: { id: waiting.id, version: waiting.version },
               })
             }

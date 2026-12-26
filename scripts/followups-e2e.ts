@@ -17,6 +17,9 @@ const { buildApp } = await import('../server/app.ts')
 const { authDB, newCode } = await import('../server/pair.ts')
 const { defaults, one, openSpace, saveSettings, setSecret, write } = await import('../server/db.ts')
 const { insertIssue } = await import('../server/memos.ts')
+const { publishFinding } = await import('../server/followups.ts')
+const { runNextRepair } = await import('../server/repair-worker.ts')
+const { repairSnapshot } = await import('../server/repair-policy.ts')
 const { runNext, details } = await import('../server/tasks.ts')
 const { chatTools, bindOperations, decide } = await import('../server/chat-tools.ts')
 const { git, diffTree } = await import('../server/agent-git.ts')
@@ -83,7 +86,7 @@ async function capture(page: Page, name: string) {
     [
       document.documentElement,
       ...document.querySelectorAll(
-        '.followupCard,.followupActions,.followupReply,.followupLinks,.followupSettings',
+        '.followupCard,.followupActions,.followupReply,.followupLinks,.followupSettings,.repairModal,.repairForm,.repairReceipts,.repairControls',
       ),
     ]
       .filter((el) => el.scrollWidth > el.clientWidth + 1)
@@ -235,6 +238,161 @@ async function discoveries() {
   return issueId
 }
 
+async function repairs(page: Page, origin: string) {
+  await page.setViewportSize({ width: 1280, height: 880 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  const put = (path: string, text: string, dir = repo.path) => writeFileSync(join(dir, path), text)
+  put('package.json', JSON.stringify({ name: 'bookmarks', scripts: { test: 'node --test' } }))
+  put('pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+  put('bookmark.js', 'module.exports = false\n')
+  await git(repo.path, ['add', '--all'])
+  await git(repo.path, ['commit', '-m', 'offline bookmarks'])
+  const base = (await git(repo.path, ['rev-parse', 'HEAD'])).trim()
+  await button(page, '白龙跟进').click()
+  await page.getByRole('switch', { name: '开启本项目主动发现' }).click()
+  await button(page, '配置仓库').click()
+  await page.getByLabel('工作方式').selectOption('auto')
+  await capture(page, 'repair-settings')
+  await button(page, '授权自主修复').click()
+  await button(page, '修改配置').waitFor()
+  const send = async (text: string) => {
+    const editor = page.getByLabel('项目消息', { exact: true })
+    await editor.fill(text)
+    await button(page, '发送').click()
+    await page.getByText(text, { exact: true }).first().waitFor()
+    await button(page, '停止生成').waitFor({ state: 'detached' })
+  }
+  await button(page, '对话').click()
+  await send('离线重启后所有书签丢了')
+  assert.equal(repairSnapshot(ctx).repairs[0]?.status, 'queued')
+  // The worker's real toolchains have separate integration tests. Simulate
+  // only the model and process output here to keep the UI suite portable.
+  const requested = Promise.withResolvers<void>()
+  const execution = runNextRepair(ctx, {
+    turn: async (req, root) => {
+      if (req.run.goal.includes('阶段一')) {
+        req.progress({ threadId: randomUUID() })
+        const decision = req.approve('只允许这轮测试模拟请求？')
+        requested.resolve()
+        if (!(await decision)) throw Error('审批未通过')
+        put(
+          'offline.test.js',
+          "require('node:test')('offline',()=>require('node:assert')(require('./bookmark.js')))\n",
+          root,
+        )
+      } else put('bookmark.js', 'module.exports = true\n', root)
+      return { summary: '已修复离线重启后丢失书签的问题。' }
+    },
+    prepare: async (_c, _r, _base, _policy, _signal, save) => ({
+      check: async (tree, phase, command) => {
+        const fail = phase === 'reproduction'
+        const result = {
+          code: fail ? 1 : 0,
+          output: fail
+            ? '✖ offline\nAssertionError [ERR_ASSERTION]\nℹ fail 1'
+            : phase === 'baseline'
+              ? 'ℹ pass 0'
+              : 'ℹ pass 1',
+        }
+        save({ tree, phase, command, elapsed: 223, ...result })
+        return result
+      },
+      dispose: async () => {},
+    }),
+  })
+  try {
+    await Promise.race([requested.promise, execution])
+    assert.equal(repairSnapshot(ctx).repairs[0].status, 'approval')
+    await sync(page)
+    await button(page, '查看审批').click()
+    await page.getByRole('dialog').getByText('只允许这轮测试模拟请求？', { exact: true }).last().waitFor()
+    await capture(page, 'repair-approval')
+    await button(page, '允许本次').click()
+    await page.locator('.followup-approval').waitFor({ state: 'detached' })
+    await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
+  } finally {
+    if (repairSnapshot(ctx).repairs[0].status === 'approval')
+      write(
+        ctx,
+        "UPDATE repairs SET approval=json_set(approval,'$.decision',json('false')) WHERE status='approval' AND json_type(approval,'$.decision') IS NULL",
+      )
+    await execution
+  }
+  const [attempt] = repairSnapshot(ctx).repairs
+  assert.equal(attempt.status, 'review', attempt.summary)
+  await sync(page)
+  const repair = page.locator('.followup-repair')
+  await repair.getByLabel('更多跟进操作').click()
+  await repair.getByText('有用', { exact: true }).click()
+  await repair.locator('[aria-pressed=true]').waitFor()
+  await repair.getByLabel('更多跟进操作').click()
+  await repair.getByText('查看测试').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('.repairReceipts').waitFor()
+  assert.equal(await dialog.locator('.repairReceipts details').count(), 5)
+  await capture(page, 'receipts')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.setViewportSize({ width: 360, height: 780 })
+  await repair.getByText('查看变更').click()
+  await dialog.locator('.diffFile').first().waitFor()
+  await capture(page, 'repair-mobile')
+  await button(page, '验收修复').click()
+  await button(page, '预览整合').click()
+  assert.equal((await git(repo.path, ['rev-parse', 'HEAD'])).trim(), base)
+  await button(page, '确认快进整合').waitFor()
+  await capture(page, 'repair-preview')
+  await button(page, '确认快进整合').click()
+  await button(page, '清理临时分支').waitFor()
+  assert.equal((await git(repo.path, ['rev-parse', 'HEAD'])).trim(), attempt.tip)
+  page.once('dialog', (d) => d.accept())
+  await button(page, '清理临时分支').click()
+  await button(page, '清理临时分支').waitFor({ state: 'detached' })
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await send('以后普通 PR 合并只放今日')
+  await page
+    .getByText(/已记住/)
+    .first()
+    .waitFor()
+  const title = '合并后检查收藏夹'
+  publishFinding(
+    ctx,
+    {
+      projectId,
+      kind: 'merged',
+      source: 'preference',
+      subject: 'preference',
+      content: { title, text: '核对保存和再次打开。', evidence: [] },
+    },
+    'evidence',
+    Date.now(),
+  )
+  await sync(page)
+  assert.equal(await page.locator('.followup-merged').filter({ hasText: title }).count(), 0)
+  await page.setViewportSize({ width: 1280, height: 880 })
+  await page.goto(origin + '/#today')
+  await button(page, '今日概览').click()
+  await dialog.locator('.followupLinks').getByText(title).click()
+  await page.locator('.followup-merged').filter({ hasText: title }).waitFor()
+  await sync(page)
+  await page.locator('.followup-merged').filter({ hasText: title }).waitFor()
+  await page.setViewportSize({ width: 360, height: 780 })
+  await page.locator('.projectTabs').getByText('白龙跟进').click()
+  const rule = page.locator('.preferenceRule')
+  await rule.getByText(/只放今日概览/).waitFor()
+  await rule.locator('summary').click()
+  await rule.scrollIntoViewIfNeeded()
+  await capture(page, 'preference')
+  await rule.getByText('修改', { exact: true }).click()
+  await rule.getByLabel('调整偏好').selectOption('later')
+  await rule.getByText('保存', { exact: true }).click()
+  await rule.getByText(/延后一小时/).waitFor()
+  await rule.getByText('撤销', { exact: true }).click()
+  await rule.waitFor({ state: 'detached' })
+  await page.goto(origin + '/#runs')
+  await page.locator('.repairRuns').getByText('已清理').click()
+  await dialog.getByText(attempt.tip, { exact: true }).waitFor()
+  await capture(page, 'repair-done')
+}
 try {
   const runId = await seed()
   const origin = await app.listen({ host: '127.0.0.1', port: 0 })
@@ -443,9 +601,10 @@ try {
   await page.locator('.followupSettings [aria-checked=false]').waitFor()
   await button(page, '对话').click()
   assert.equal(await page.locator('.followupCard').count(), 0)
+  await repairs(page, origin)
   assert.deepEqual(errors, [])
   console.log(
-    '白龙主动跟进通过 · 审批与输入保护、原任务补测、验收整合、PR 复测、进展与决策、暂缓与停止、桌面和手机',
+    '白龙主动跟进通过 · 审批与输入保护、原任务补测、验收整合、PR 复测、进展与决策、暂缓与停止、自主修复与偏好、桌面和手机',
   )
 } catch (error) {
   const page = browser?.contexts()[0]?.pages()[0]

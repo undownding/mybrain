@@ -22,14 +22,17 @@ const writes = new Map<string, Promise<unknown>>()
 export function repoWrite(apply: NonNullable<OpTool['apply']>): NonNullable<OpTool['apply']> {
   return async (c, payload) => {
     const { path } = item(c, 'repos', payload.a.repoId)
-    const previous = writes.get(path) ?? Promise.resolve()
-    const current = previous.catch(() => {}).then(() => apply(c, payload))
-    writes.set(path, current)
-    try {
-      return await current
-    } finally {
-      if (writes.get(path) === current) writes.delete(path)
-    }
+    return withRepoWrite(path, () => apply(c, payload))
+  }
+}
+export async function withRepoWrite<T>(path: string, apply: () => T | Promise<T>) {
+  const previous = writes.get(path) ?? Promise.resolve()
+  const current = previous.catch(() => {}).then(apply)
+  writes.set(path, current)
+  try {
+    return await current
+  } finally {
+    if (writes.get(path) === current) writes.delete(path)
   }
 }
 

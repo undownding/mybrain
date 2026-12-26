@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto'
 import type { Settings, Scope, Space } from './contracts.ts'
 import { recordTitle } from './record-title.ts'
 import { initializeFollowups } from './followup-schema.ts'
+import { initializeRepairs } from './repair-schema.ts'
+import { initializeInterventions } from './intervention-schema.ts'
 export const rootDir = resolve(process.env.MYBRAIN_HOME || '.mybrain')
 export const defaults: Settings = {
   timezone: 'Asia/Shanghai',
@@ -134,6 +136,8 @@ export function openSpace(scope: Scope, root = rootDir): Space {
   })
   initializeToday(ctx)
   initializeFollowups(ctx)
+  initializeInterventions(ctx)
+  initializeRepairs(ctx)
   // Keep payloads out of message rows, history and the model's text-only
   // paths. The encrypted SQLite snapshot and cascading deletes cover both.
   db.exec(`CREATE TABLE IF NOT EXISTS chat_attachments (
