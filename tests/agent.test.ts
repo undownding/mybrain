@@ -640,6 +640,8 @@ it('starts, approves, resumes and discards only an isolated checkout with staged
   })
   const cli = join(root, 'release-1')
   const launcher = join(root, 'codex')
+  const scenario = join(root, 'scenario')
+  writeFileSync(scenario, 'match')
   symlinkSync(cli, launcher)
   writeFileSync(
     cli,
@@ -658,9 +660,19 @@ if(process.argv[2]==='mcp'){
 const fs=require('node:fs'), lines=require('node:readline').createInterface({input:process.stdin})
 const send=msg=>console.log(JSON.stringify(msg))
 const turnId='turn'
+const repo=${JSON.stringify(repo.path)}, tree=process.cwd(), scenario=fs.readFileSync(${JSON.stringify(scenario)},'utf8')
+const projectId=scenario==='assigned'?'user-choice':null, pages=[], assignments=[]
+const local={environmentId:'local',cwd:tree,runtimeWorkspaceRoots:[tree]}
 let threadId='thread',resumed=false, permissions, authenticated=false,created=false,named=false
 lines.on('line',line=>{
   const {id,method,result,params}=JSON.parse(line)
+  if(['thread/start','thread/fork','thread/resume','turn/start'].includes(method)){
+    if(method==='thread/resume'&&scenario==='busy')
+      return send({id,error:{code:-32600,message:'thread already has an active writer'}})
+    const sticky=method==='thread/start'||method==='turn/start'
+    require('node:assert/strict').deepEqual(
+      [params.cwd,params.runtimeWorkspaceRoots,params.environments],[repo,[tree],sticky?[local]:undefined])
+  }
   if(method==='initialize')send({id,result:{}})
   if(method==='account/read'){
     authenticated=params.refreshToken===false
@@ -668,8 +680,22 @@ lines.on('line',line=>{
   }
   if(method==='thread/read'){
     if(!authenticated||params.includeTurns!==false)process.exit(6)
-    send({id,result:{thread:{id:params.threadId,cwd:process.cwd(),
+    send({id,result:{thread:{id:params.threadId,cwd:params.threadId==='legacy'?tree:repo,projectId,
+      originator:scenario==='foreign'?'other':'MyBrain',
       modelProvider:params.threadId==='legacy'?'openai_chatgpt_plan':'openai'}}})
+  }
+  if(method==='project/list'){
+    pages.push(params)
+    if(scenario==='unsupported')return send({id,error:{code:-32601,message:'unsupported'}})
+    const first=!params.cursor
+    const data=first?[{id:'other',roots:[{path:repo+'-copy'},{path:repo+'/sub'}]}]
+      :scenario==='missing'?[]:[{id:'match',roots:[{path:repo+'-other'},{path:repo}]}]
+    if(first&&scenario==='duplicate')data.push({id:'duplicate',roots:[{path:repo}]})
+    send({id,result:{data,nextCursor:first?'next':null}})
+  }
+  if(method==='thread/metadata/update'){
+    assignments.push(params)
+    send({id,result:{thread:{id:threadId,cwd:repo,projectId:params.projectId}}})
   }
   if(method==='skills/list'){
     if (params.cwds[0] !== process.cwd()) process.exit(4)
@@ -685,9 +711,13 @@ lines.on('line',line=>{
     threadId=method==='thread/fork'?'forked':params.threadId||'thread'
     permissions=params.config.permissions[params.permissions].filesystem
     if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
-    send({id,result:{thread:{id:threadId,forkedFromId:method==='thread/fork'?'legacy':null},cwd:process.cwd(),model:'host-model',modelProvider:params.modelProvider,
+    const writableRoots=scenario==='writable-main'?[tree,repo]:scenario==='missing-tree'?[]:[tree]
+    send({id,result:{thread:{id:threadId,projectId,cwd:repo,originator:'MyBrain',modelProvider:'openai',
+      environments:params.environments,forkedFromId:method==='thread/fork'?'legacy':null},
+      cwd:scenario==='wrong-cwd'?tree:repo,runtimeWorkspaceRoots:scenario==='wrong-roots'?[repo]:[tree],
+      model:'host-model',modelProvider:params.modelProvider,
       approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:params.permissions},
-      sandbox:{type:'workspaceWrite',networkAccess:false}}})
+      sandbox:{type:'workspaceWrite',writableRoots,networkAccess:false}}})
   }
   if(method==='thread/name/set'){
     if(!created || params.threadId!==threadId || params.name!=='MyBrain · modify')process.exit(11)
@@ -698,7 +728,7 @@ lines.on('line',line=>{
   if(method==='turn/start'){
     if(created!==named)process.exit(12)
     fs.writeFileSync(${JSON.stringify(join(root, 'launch.json'))}, JSON.stringify({
-      home:process.env.HOME, codexHome:process.env.CODEX_HOME, args:process.argv.slice(2), input:params.input, permissions
+      home:process.env.HOME, codexHome:process.env.CODEX_HOME, args:process.argv.slice(2), input:params.input, permissions, pages, assignments
     }))
     send({id,result:{turn:{id:turnId}}})
     send({id:55,method:'item/permissions/requestApproval',params:{threadId,turnId,permissions:{network:{enabled:true}}}})
@@ -748,8 +778,13 @@ lines.on('line',line=>{
   expect(req.approve).toHaveBeenCalledWith(expect.stringContaining('host confirmation'))
   expect(run.threadId).toBe('thread')
   expect(readFileSync(join(repo.path, 'tracked.txt'), 'utf8')).toBe('dirty')
+  const lastLaunch = () => JSON.parse(readFileSync(join(root, 'launch.json'), 'utf8'))
+  expect(lastLaunch()).toMatchObject({
+    pages: [{ limit: 100 }, { limit: 100, cursor: 'next' }],
+    assignments: [{ threadId: 'thread', projectId: 'match' }],
+  })
   const launchPermissions = () => {
-    const launch = JSON.parse(readFileSync(join(root, 'launch.json'), 'utf8'))
+    const launch = lastLaunch()
     expect(launch.home).toBe(home)
     expect(launch.codexHome ?? join(launch.home, '.codex')).toBe(join(home, '.codex'))
     expect(readFileSync(configPath, 'utf8')).toBe(hostConfig)
@@ -778,7 +813,9 @@ lines.on('line',line=>{
   unlinkSync(launcher)
   symlinkSync(updated, launcher)
   credentials(0)
+  writeFileSync(scenario, 'assigned')
   const resumed = await execute(req)
+  expect(lastLaunch().assignments).toEqual([])
   expect(resumed).toMatchObject({ blocked: true, summary: '任务受阻\n还需权限。' })
   expect(resumed.diff).toContain('after')
   const resumedPermissions = launchPermissions()
@@ -786,13 +823,26 @@ lines.on('line',line=>{
   expect(resumedPermissions[cli]).toBeUndefined()
   const tree = run.worktree
   run.threadId = 'legacy'
+  writeFileSync(scenario, 'unsupported')
   await execute(req)
+  expect(lastLaunch()).toMatchObject({ pages: [{ limit: 100 }], assignments: [] })
   expect(run.threadId).toBe('forked')
   expect(req.event).toHaveBeenCalledWith('status', expect.stringContaining('旧会话历史'))
   expect(req.event).toHaveBeenCalledWith('warning', expect.stringContaining('会话标题'))
-  await execute(req)
+  for (const mode of ['missing', 'duplicate']) {
+    writeFileSync(scenario, mode)
+    await execute(req)
+    expect(lastLaunch().pages).toHaveLength(2)
+    expect(lastLaunch().assignments).toEqual([])
+  }
   expect(run.threadId).toBe('forked')
   expect(run.worktree).toBe(tree)
+  writeFileSync(scenario, 'busy')
+  await expect(execute(req)).rejects.toThrow(/其他 Codex 客户端占用/)
+  for (const mode of ['foreign', 'wrong-cwd', 'wrong-roots', 'missing-tree', 'writable-main']) {
+    writeFileSync(scenario, mode)
+    await expect(execute(req)).rejects.toThrow(/会话|隔离/)
+  }
   expect(fetch).not.toHaveBeenCalled()
   await expect(discard(ctx, repo, { ...run, worktree: repo.path })).rejects.toThrow(/拒绝/)
   await discard(ctx, repo, run)
@@ -806,6 +856,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
   it('uses the installed Codex CLI with a loopback-only Responses fixture', async () => {
     const { createServer } = await import('node:http')
     const { once } = await import('node:events')
+    const { DatabaseSync } = await import('node:sqlite')
     const { zstdDecompressSync } = await import('node:zlib')
     const home = join(root, 'custom-codex')
     vi.stubEnv('CODEX_HOME', home)
@@ -910,6 +961,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     writeFileSync(join(ctx.dir, 'private.txt'), 'private fixture')
     const pnpm = join(dirname(process.execPath), 'pnpm')
     const cmd = [
+      'test "$(pwd -P)" = "' + join(ctx.dir, 'trees', run.id) + '"',
       'test -z "${ACCESS_TOKEN+x}"',
       'test -z "${HOST_ONLY+x}"',
       '! env | grep -q "^MYBRAIN_CODEX_TOKEN_"',
@@ -919,6 +971,9 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       'grep -Fq "Host instruction." "' + hostSkill + '"',
       'grep -Fq "Linked instruction." "' + join(originalSkill, 'SKILL.md') + '"',
       'test ! -r ../../private.txt',
+      'test ! -r "' + repo.path + '/tracked.txt"',
+      'test ! -w "' + repo.path + '/tracked.txt"',
+      'test ! -w "' + repo.path + '"',
       'test ! -r "' + repo.path + '/.git/config"',
       'test ! -w "$GIT_DIR/HEAD"',
       'test "$(git rev-parse HEAD)" = ' + plan!.baseSha,
@@ -1052,13 +1107,29 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect(body).not.toContain('do-not-forward')
       const threadId = run.threadId
       expect(threadId).toBeTruthy()
-      const named = (id: string) =>
-        readFileSync(join(home, 'session_index.jsonl'), 'utf8')
+      const checkSession = (id: string) => {
+        const named = readFileSync(join(home, 'session_index.jsonl'), 'utf8')
           .trim()
           .split('\n')
           .map((line) => JSON.parse(line))
           .some((entry) => entry.id === id && entry.thread_name === 'MyBrain · ' + run.title)
-      expect(named(threadId!)).toBe(true)
+        expect(named).toBe(true)
+        const state = readdirSync(home).find((file) => /^state_\d+\.sqlite$/.test(file))
+        const db = new DatabaseSync(join(home, state!), { readOnly: true })
+        try {
+          expect(
+            db.prepare('SELECT cwd, originator, model_provider FROM threads WHERE id=?').get(id),
+          ).toEqual({
+            cwd: repo.path,
+            originator: 'MyBrain',
+            model_provider: 'openai',
+          })
+        } finally {
+          db.close()
+        }
+        expect(readFileSync(join(repo.path, 'tracked.txt'), 'utf8')).toBe('compare')
+      }
+      checkSession(threadId!)
       expect(readFileSync(configPath, 'utf8')).toBe(config)
 
       // Recreate a pre-upgrade task. Only its rollout remains in MyBrain.
@@ -1072,10 +1143,14 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       mkdirSync(dirname(legacy), { recursive: true })
       renameSync(join(old, 'sessions', rollout!), legacy)
       // Codex records the provider both on the session and in applied turn settings.
-      const original = readFileSync(legacy, 'utf8').replace(
-        /"(model_provider(?:_id)?)":"openai"/g,
-        '"$1":"openai_chatgpt_plan"',
-      )
+      const original = readFileSync(legacy, 'utf8')
+        .replace(/"(model_provider(?:_id)?)":"openai"/g, '"$1":"openai_chatgpt_plan"')
+        .replace(/^[^\n]+/, (line) => {
+          const header = JSON.parse(line)
+          expect(header.payload.cwd).toBe(repo.path)
+          header.payload.cwd = run.worktree
+          return JSON.stringify(header)
+        })
       expect(original).toContain('"model_provider":"openai_chatgpt_plan"')
       writeFileSync(legacy, original)
       mkdirSync(dirname(hostSkill), { recursive: true })
@@ -1086,7 +1161,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect((await execute(req)).summary).toBe('local fixture')
       expect(run.threadId).not.toBe(threadId)
       const fork = run.threadId!
-      expect(named(fork)).toBe(true)
+      checkSession(fork)
       const migrated = join(home, 'sessions', rollout!)
       expect(readFileSync(migrated, 'utf8')).toBe(original)
       expect(JSON.stringify(calls[3].body.input)).toContain('local fixture')
@@ -1094,6 +1169,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       req.signal = AbortSignal.timeout(20_000)
       expect((await execute(req)).summary).toBe('local fixture')
       expect(run.threadId).toBe(fork)
+      checkSession(fork)
       expect(calls.every((call) => call.auth === 'Bearer ' + access)).toBe(true)
       expect(readFileSync(legacy, 'utf8')).toBe(original)
       expect(readFileSync(configPath, 'utf8')).toBe(config)

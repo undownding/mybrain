@@ -273,7 +273,8 @@ function ContextInfo({ result, repo, expanded }: { result: Detail; repo?: string
               </a>
             </p>
             <small>
-              在 Codex 桌面端选择 Worker 所在主机，也可在「最近」中搜索「MyBrain · {run.title}」。
+              在 Codex 桌面端选择 Worker 所在主机，打开原项目或搜索「MyBrain · {run.title}」。请从 MyBrain
+              继续执行，以沿用隔离工作树。
             </small>
           </>
         )}

@@ -65,7 +65,7 @@ async function profile(request: AgentRequest, tree: string, git?: GitView) {
     approval_policy: 'on-request',
     approvals_reviewer: 'user',
     web_search: 'disabled',
-    projects: { [tree]: { trust_level: 'untrusted' } },
+    projects: { [request.repo.path]: { trust_level: 'untrusted' }, [tree]: { trust_level: 'untrusted' } },
     'features.hooks': false,
     notify: [],
     // Never inherit the host environment, developer shell or SSH agent.
@@ -102,7 +102,7 @@ async function profile(request: AgentRequest, tree: string, git?: GitView) {
     '-c',
     key + '=' + TOML.stringify.value(value),
   ])
-  return { home, args, executable, profileId, permissions: config.permissions[profileId] }
+  return { home, args, executable, profileId, permissions: config.permissions[profileId], scratch }
 }
 
 // Use Codex's own discovery (including plugins and disabled skills). Keep
@@ -218,7 +218,7 @@ export function runMaterials(req: AgentRequest) {
 }
 
 export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) {
-  const { home, args, executable, profileId, permissions } = await profile(req, tree, git)
+  const { home, args, executable, profileId, permissions, scratch } = await profile(req, tree, git)
   req.signal.throwIfAborted()
   const env = { HOME: homedir(), CODEX_HOME: home, PATH: process.env.PATH, LANG: 'C.UTF-8' }
   // Starting app-server alone doesn't exercise the Linux command sandbox.
@@ -276,6 +276,16 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
   const send = (message: unknown) => {
     if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + '\n')
   }
+  // Desktop groups remote SSH threads by cwd, even when its projects are
+  // absent from the server's project/list. Only the task tree is a workspace.
+  const cwd = req.repo.path
+  const runtimeWorkspaceRoots = [tree]
+  const environments = [{ environmentId: 'local', cwd: tree, runtimeWorkspaceRoots }]
+  const projects = new Set<string>()
+  const cursors = new Set<string>()
+  const listProjects = (cursor?: string) =>
+    send({ id: 'projects', method: 'project/list', params: { limit: 100, cursor } })
+  const listSkills = () => send({ id: 5, method: 'skills/list', params: { cwds: [tree] } })
   child.once('error', () => {
     startupError = '无法启动 Codex，请确认服务器安装了 codex 并可在 PATH 中找到'
     lines.close()
@@ -308,6 +318,40 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
         if (error) req.event('warning', '未能设置 Codex 会话标题，仍可从执行记录查看会话 ID。')
         continue
       }
+      if (!method && id === 'projects') {
+        // A missing, incomplete or ambiguous project list leaves cwd as the
+        // only association. Never guess by name or create a second project.
+        if (error || !Array.isArray(reply?.data)) projects.clear()
+        else {
+          for (const project of reply.data) {
+            if (
+              typeof project?.id === 'string' &&
+              Array.isArray(project.roots) &&
+              project.roots.some((root: { path?: string }) => root?.path === cwd)
+            )
+              projects.add(project.id)
+          }
+          const next = reply.nextCursor
+          if (next && projects.size <= 1) {
+            if (typeof next === 'string' && !cursors.has(next) && cursors.size < 100) {
+              cursors.add(next)
+              listProjects(next)
+              continue
+            }
+            projects.clear()
+          }
+        }
+        listSkills()
+        continue
+      }
+      if (!method && id === 'project') {
+        if (error) req.event('warning', '未能关联 Codex 项目，会话仍按原仓库路径保存。')
+        continue
+      }
+      if (id === 2 && threadId && error?.message.includes('already has an active writer'))
+        throw new Error(
+          '此会话正由其他 Codex 客户端占用。请先关闭该会话，待连接释放后从 MyBrain 继续执行。',
+        )
       if (error) throw new Error('Codex 请求失败 (' + error.code + ') ' + error.message.slice(0, 500))
       if (method && id != null) {
         const answer = await approval(req, method, p)
@@ -326,19 +370,20 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
           send({ id: 'history', method: 'thread/read', params: { threadId, includeTurns: false } })
           continue
         }
-        send({ id: 5, method: 'skills/list', params: { cwds: [tree] } })
+        listProjects()
       } else if (id === 'history') {
         // Codex cannot resume a thread under a different provider. Copy its
         // history once, without re-enabling the old subscription provider.
         const thread = reply?.thread
         if (
           thread?.id !== threadId ||
-          thread.cwd !== tree ||
+          (thread.cwd !== tree && (thread.cwd !== cwd || thread.originator !== 'MyBrain')) ||
           ![provider, legacyProvider].includes(thread.modelProvider)
         )
           throw new Error('Codex 会话与任务工作树或模型提供方不匹配，已停止执行。')
         forkLegacy = thread.modelProvider === legacyProvider
-        send({ id: 5, method: 'skills/list', params: { cwds: [tree] } })
+        if (thread.projectId && !forkLegacy) listSkills()
+        else listProjects()
       } else if (id === 5) {
         const filesystem = { ...skillReads(reply, tree), ...permissions.filesystem }
         send({
@@ -348,9 +393,10 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
             ...(threadId && { threadId, excludeTurns: true }),
             ...((!threadId || forkLegacy) && { threadSource: 'user' }),
             ...(forkLegacy && { deferGoalContinuation: true }),
-            cwd: tree,
+            cwd,
+            ...(!threadId && { environments }),
             modelProvider: provider,
-            runtimeWorkspaceRoots: [tree],
+            runtimeWorkspaceRoots,
             permissions: profileId,
             config: { permissions: { [profileId]: { ...permissions, filesystem } } },
             approvalPolicy: 'on-request',
@@ -369,17 +415,25 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
           (forkLegacy
             ? nextId === threadId || reply?.thread?.forkedFromId !== threadId
             : threadId && nextId !== threadId) ||
-          reply?.cwd !== tree ||
+          reply?.cwd !== cwd ||
+          reply.runtimeWorkspaceRoots?.length !== 1 ||
+          reply.runtimeWorkspaceRoots[0] !== tree ||
           reply.modelProvider !== provider ||
           reply.approvalsReviewer !== 'user' ||
           reply.approvalPolicy !== 'on-request' ||
           reply.activePermissionProfile?.id !== profileId ||
           reply.sandbox?.type !== 'workspaceWrite' ||
+          !Array.isArray(reply.sandbox.writableRoots) ||
+          !reply.sandbox.writableRoots.includes(tree) ||
+          reply.sandbox.writableRoots.some((path: string) => path !== tree && path !== scratch) ||
           reply.sandbox.networkAccess !== false
         )
           throw new Error('Codex 未应用本机登录、指定会话或隔离策略，已停止执行。请检查版本及配置。')
         if (forkLegacy) req.event('status', '已沿用旧会话历史创建本机 Codex 会话，保留原工作树和原会话。')
-        // Task worktrees can appear in Recents outside the original project.
+        if (projects.size === 1 && !reply.thread.projectId) {
+          const [projectId] = projects
+          send({ id: 'project', method: 'thread/metadata/update', params: { threadId: nextId, projectId } })
+        }
         // Leave any title the user set in Codex alone when resuming.
         if ((!threadId || forkLegacy) && !reply.thread.name) {
           const name = 'MyBrain · ' + (req.run.title || recordTitle(req.run.goal))
@@ -393,6 +447,11 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
           method: 'turn/start',
           params: {
             threadId,
+            // Resume and fork do not accept environments. Reapply on every
+            // turn so commands run in the isolated checkout on all paths.
+            cwd,
+            runtimeWorkspaceRoots,
+            environments,
             input: [
               {
                 type: 'text',
