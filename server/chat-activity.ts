@@ -14,7 +14,9 @@ export type ActivityListener = (activities: Activity[]) => void
 export type FinishActivity = (status?: 'done' | 'error', detail?: string) => void
 // Never promote arbitrary model, Git or extension errors into the activity log.
 export const checkedActivityError = Symbol('checkedActivityError')
-const maxSteps = 32
+// Each of 25 sequential calls can have its own thinking step, plus local
+// preparation, declined calls and a final summary.
+const maxSteps = 64
 
 export class ActivityLog {
   items: Activity[] = []

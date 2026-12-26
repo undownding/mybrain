@@ -168,6 +168,145 @@ it('retires the separate personal API, captures and forgets an explicit memo inc
   expect((await snapshot()).messages.at(-1)?.text).not.toContain('移动端登录')
 })
 
+it('keeps project web sources on the assistant message and out of Today', async () => {
+  await pair()
+  const id = await project()
+  const sources = [{ title: 'Node.js', url: 'https://nodejs.org/' }]
+  vi.mocked(connected).mockReturnValue(true)
+  vi.mocked(chat).mockImplementationOnce(async (...args) => {
+    expect(args[8]?.searchText).toBe('搜索 Node.js')
+    args[8]?.onSources?.(sources)
+    return '官网 [1]'
+  })
+  expect(await say(id, '搜索 Node.js')).toContainEqual({ sources })
+  const { messages } = await snapshot()
+  expect(messages[0].sources).toBeUndefined()
+  expect(messages[1]).toMatchObject({ role: 'assistant', sources })
+  expect((await get('/api/work/chat')).json().messages).toEqual([])
+  vi.mocked(chat).mockResolvedValueOnce('下一条回复')
+  await say(id, '继续')
+  expect(JSON.stringify(vi.mocked(chat).mock.calls.at(-1)?.[3])).not.toContain('nodejs.org')
+  expect((await snapshot()).messages.at(-1)?.sources).toBeUndefined()
+})
+
+it('stops the matching project turn, retracts pending cards and excludes canceled input from context', async () => {
+  await pair()
+  const projectId = await project()
+  const requestId = crypto.randomUUID()
+  const endpoint = '/api/work/conversations'
+  const cancel = async (project: string, request: string) =>
+    (await post(endpoint + '/stop', { projectId: project, requestId: request })).json()
+  const started = Promise.withResolvers<AbortSignal>()
+  const waiting = Promise.withResolvers<void>()
+  vi.mocked(connected).mockReturnValue(true)
+  vi.mocked(chat).mockResolvedValue('已收到')
+  await say(projectId, '之前的问题')
+  vi.mocked(chat).mockImplementationOnce(async (...args) => {
+    await args[7]!.invoke('update_settings', { digestTime: '10:00', weekends: false })
+    started.resolve(args[8]!.signal!)
+    await waiting.promise
+    await args[7]!.invoke('update_settings', { digestTime: '11:00', weekends: false })
+    args[8]?.onSources?.([{ title: 'Node.js', url: 'https://nodejs.org/' }])
+    args[4]?.('迟到的答复')
+    return '迟到的答复'
+  })
+  const payload = { projectId, requestId, text: '将晨报改到十点' }
+  const pending = post(endpoint, payload).then((r) =>
+    r.body
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line)),
+  )
+  const signal = await started.promise
+  try {
+    expect((await post(endpoint, payload)).statusCode).toBe(409)
+    expect(await cancel('other', requestId)).toEqual({ stopped: false })
+    expect(await cancel(projectId, crypto.randomUUID())).toEqual({ stopped: false })
+    expect(signal.aborted).toBe(false)
+    expect(one(ctx, 'SELECT 1 FROM chat_operations')).toBeDefined()
+    expect(await cancel(projectId, requestId)).toEqual({ stopped: true })
+    expect(signal.aborted).toBe(true)
+    expect(await cancel(projectId, requestId)).toEqual({ stopped: false })
+    expect((await post(endpoint, payload)).body).toContain('duplicate')
+    vi.mocked(chat).mockImplementationOnce(async (...args) => {
+      await args[7]!.invoke('save_memo', {
+        projectId,
+        quote: '之前的问题',
+        summary: '之前的问题',
+        previous: true,
+        kind: 'note',
+        track: false,
+      })
+      return '已收到'
+    })
+    await say(projectId, '继续之前的问题')
+  } finally {
+    waiting.resolve()
+  }
+  const events = await pending
+  expect(events).toEqual([
+    { userId: expect.any(String) },
+    { done: true, stopped: true, userId: events[0].userId },
+  ])
+  const messages = (await snapshot()).messages
+  expect(one(ctx, "SELECT 1 FROM chat_operations WHERE tool='update_settings'")).toBeUndefined()
+  expect(messages.at(-1)?.operations).toMatchObject([{ tool: 'save_memo', state: 'pending' }])
+  expect(one(ctx, 'SELECT 1 FROM chat_web_sources')).toBeUndefined()
+  expect(vi.mocked(chat).mock.calls.at(-1)?.[3]).toEqual([
+    { role: 'user', text: '之前的问题' },
+    { role: 'assistant', text: '已收到' },
+    { role: 'user', text: '继续之前的问题' },
+  ])
+  expect(messages.map((m) => m.text)).toEqual([
+    '之前的问题',
+    '已收到',
+    payload.text,
+    '继续之前的问题',
+    '已收到',
+  ])
+})
+
+it('retains a committed memo receipt when stopping the model continuation in a project', async () => {
+  await pair()
+  const projectId = await project()
+  const requestId = crypto.randomUUID()
+  const text = '登录功能已联调'
+  const started = Promise.withResolvers<void>()
+  const waiting = Promise.withResolvers<void>()
+  vi.mocked(connected).mockReturnValue(true)
+  vi.mocked(chat).mockImplementationOnce(async (...args) => {
+    await args[7]!.invoke('save_memo', {
+      projectId,
+      quote: text,
+      summary: text,
+      kind: 'fact',
+      track: false,
+    })
+    started.resolve()
+    await waiting.promise
+    throw Error('中止')
+  })
+  const input = { projectId, requestId, text }
+  const endpoint = '/api/work/conversations'
+  const pending = post(endpoint, input).then((r) => r.body)
+  await started.promise
+  try {
+    expect((await post(endpoint + '/stop', { projectId, requestId })).json()).toEqual({ stopped: true })
+    expect((await snapshot()).messages).toMatchObject([
+      { role: 'user', text },
+      { role: 'assistant', text: expect.stringContaining('已保存') },
+    ])
+  } finally {
+    waiting.resolve()
+  }
+  expect(await pending).toContain('"stopped":true')
+  expect((await post(endpoint, input)).body).toContain('duplicate')
+  const state = await snapshot()
+  expect(state.memories).toMatchObject([{ text }])
+  expect(state.messages).toHaveLength(2)
+  expect(one(ctx, 'SELECT 1 FROM project_unanswered')).toBeUndefined()
+})
+
 it('streams responses and mood only inside the selected project and requires confirmation for chat configuration', async () => {
   await pair()
   const id = await project()

@@ -32,11 +32,13 @@ import {
   remember,
   bindOperations,
   chatTools,
+  discardProposals,
   expireOperations,
   toolContext,
   withOperations,
 } from './chat-tools.ts'
 import { workReview } from './work-review.ts'
+import type { WebSource } from './web-search.ts'
 
 const idleMs = 24 * 60 * 60 * 1000
 const pageSize = 50
@@ -55,6 +57,7 @@ export type TodayMessage = {
   action: Action | null
   config: boolean
   activities: Activity[]
+  sources?: WebSource[]
   attachments?: ChatAttachment[]
   operations?: import('./contracts.ts').ChatOperation[]
   memo?: MemoReceipt
@@ -76,11 +79,13 @@ function history(ctx: Space, before: number) {
     Omit<TodayMessage, 'action' | 'config' | 'activities'> & {
       action: Action | 'config' | 'local-review' | null
       value: string | null
+      links: string | null
     }
   >(
     ctx,
-    `SELECT id,role,text,createdAt,mood,action,value FROM today_messages
-      LEFT JOIN today_activities ON messageId=id WHERE id<? ORDER BY id DESC LIMIT ?`,
+    `SELECT id,role,text,createdAt,mood,action,value,links FROM today_messages
+      LEFT JOIN today_activities ON today_activities.messageId=id
+      LEFT JOIN chat_web_sources ON todayId=id WHERE id<? ORDER BY id DESC LIMIT ?`,
     before,
     pageSize + 1,
   )
@@ -91,10 +96,11 @@ function history(ctx: Space, before: number) {
   return {
     messages: withOperations(ctx, withAttachments(ctx, messages.slice(0, pageSize)), true)
       .reverse()
-      .map(({ action, value, ...message }) => ({
+      .map(({ action, value, links: sources, ...message }) => ({
         ...message,
         ...links.get(message.id),
         activities: value ? (JSON.parse(value) as Activity[]) : [],
+        sources: sources ? (JSON.parse(sources) as WebSource[]) : undefined,
         config: action === 'config',
         action: action === 'config' || action === 'local-review' ? null : action,
       })),
@@ -176,6 +182,7 @@ function briefing(ctx: Space) {
 }
 
 type Answer = {
+  sources?: WebSource[]
   receipt?: import('./memos.ts').MemoReceipt
   note?: TodayNote
   draftId?: number
@@ -195,6 +202,7 @@ async function answer(
   files: PreparedAttachment[],
   opt: SendOptions,
   current: () => boolean,
+  signal: AbortSignal,
 ): Promise<Answer> {
   if (opt.mode === 'memo') {
     const { sourceId, note } = planTodayMemo(ctx, id, text)
@@ -268,6 +276,7 @@ async function answer(
     promptData(data) +
     toolContext(ctx, 'today')
   let mood = 'idle'
+  let sources: WebSource[] | undefined
   const session = chatTools(ctx, 'today', id, text, current)
   try {
     const reply = await chat(
@@ -282,8 +291,16 @@ async function answer(
       },
       activity.follow(),
       session,
+      {
+        signal,
+        searchText: text,
+        onSources: (links) => {
+          sources = links
+          send({ sources })
+        },
+      },
     )
-    return { text: reply, mood, receipt: session.savedMemo }
+    return { text: reply, mood, sources, receipt: session.savedMemo }
   } catch (e) {
     activity.interrupt()
     return {
@@ -298,11 +315,23 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
   const route = '/api/:space/chat'
   // One web process owns the stream for each space. Reset may supersede a
   // pending answer without holding a SQLite transaction during model calls.
-  const pending = new Map<string, number>()
+  const pending = new Map<string, { id: number; requestId?: string; controller: AbortController }>()
   app.get(route, (req) => {
     const ctx = resolve(req)
     const { before } = z.object({ before: z.coerce.number().int().positive().optional() }).parse(req.query)
     return history(ctx, before ?? Number.MAX_SAFE_INTEGER)
+  })
+  // A lost connection can still be retried. Only an explicit stop for this
+  // request cancels it, never another tab's next turn or an earlier card.
+  app.post(route + '/stop', (req) => {
+    const ctx = resolve(req)
+    const { requestId } = z.object({ requestId: chatFields.requestId.unwrap() }).strict().parse(req.body)
+    const active = pending.get(ctx.dir)
+    if (active?.requestId !== requestId) return { stopped: false }
+    discardProposals(ctx, 'today', active.id)
+    pending.delete(ctx.dir)
+    active.controller.abort('stopped')
+    return { stopped: true }
   })
   app.post(route, { bodyLimit: chatBodyLimit }, async (req, reply) => {
     const ctx = resolve(req)
@@ -328,7 +357,7 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
           !sameAttachments(ctx, prior.id, files)
         )
           fail('请求编号已使用', 409)
-        if (pending.get(ctx.dir) === prior.id) fail('消息仍在处理中', 409)
+        if (pending.get(ctx.dir)?.id === prior.id) fail('消息仍在处理中', 409)
         return null
       }
       if (!fresh) return null
@@ -370,17 +399,22 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
     try {
       if (id === null) return send({ done: true, duplicate: true })
       if (reset) {
+        pending.get(ctx.dir)?.controller.abort('reset')
         pending.delete(ctx.dir)
         return send({ done: true, reset: true, mood: 'idle' })
       }
-      pending.set(ctx.dir, id)
-      const current = () => pending.get(ctx.dir) === id
+      const controller = new AbortController()
+      pending.set(ctx.dir, { id, requestId, controller })
+      const current = () => pending.get(ctx.dir)?.id === id
       const publish = (event: object) => {
         if (current()) send(event)
       }
       const activity = new ActivityLog((activities) => publish({ activities }))
-      const result = await answer(ctx, text, publish, activity, id, files, opt, current)
-      if (!current()) return send({ done: true, reset: true })
+      const result = await answer(ctx, text, publish, activity, id, files, opt, current, controller.signal)
+      if (!current()) {
+        if (controller.signal.reason === 'stopped') return send({ done: true, stopped: true, userId: id })
+        return send({ done: true, reset: true })
+      }
       const finish = result.note
         ? activity.start({ kind: 'tool', tool: 'mybrain.save_memo', label: '保存项目备忘' })
         : undefined
@@ -415,6 +449,13 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
         if (memo && result.note)
           remember({ ctx, scope: 'today', userId: id, text, now: Date.now() }, 'save_memo', memo)
         if (memo) finish?.('done', '已写入长期记忆和项目收件箱')
+        if (result.sources?.length)
+          write(
+            ctx,
+            'INSERT INTO chat_web_sources(todayId,links) VALUES(?,?)',
+            message.lastInsertRowid,
+            JSON.stringify(result.sources),
+          )
         if (activity.items.length)
           write(
             ctx,
@@ -438,7 +479,7 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
     } catch {
       send({ error: '无法完成今日对话，请稍后重试。' })
     } finally {
-      if (pending.get(ctx.dir) === id) pending.delete(ctx.dir)
+      if (pending.get(ctx.dir)?.id === id) pending.delete(ctx.dir)
       reply.raw.end()
     }
   })

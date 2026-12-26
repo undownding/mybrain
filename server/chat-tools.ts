@@ -6,6 +6,7 @@ import type { OpContext, OpTool } from './ops-types.ts'
 import { all, one, write, tx, settings } from './db.ts'
 import { assertNoCredential, hasCredential, promptData } from './chat-safety.ts'
 import { checkedActivityError } from './chat-activity.ts'
+import { maxToolCalls } from './chat-limits.ts'
 import { checkRepoPatch, checkText, RepoCheckError } from './repo-safety.ts'
 import { invalid } from './ext-policy.ts'
 import { workspaceTools } from './ops-workspace.ts'
@@ -172,6 +173,19 @@ export function expireOperations(ctx: Space, scope: string) {
     scope,
   )
   write(ctx, 'DELETE FROM chat_references WHERE scope=?', scope)
+}
+// Explicit stop only retracts unpublished proposals from this request.
+// Earlier cards and already committed actions keep their receipts.
+export function discardProposals(ctx: Space, scope: string, userId: string | number) {
+  tx(ctx, () => {
+    write(
+      ctx,
+      "DELETE FROM chat_operations WHERE scope=? AND owner=? AND replyId IS NULL AND state='pending'",
+      scope,
+      String(userId),
+    )
+    write(ctx, 'DELETE FROM chat_references WHERE scope=? AND owner=?', scope, String(userId))
+  })
 }
 function cleanup(ctx: Space) {
   const now = Date.now()
@@ -388,6 +402,8 @@ export function chatTools(
       return c.savedMemo
     },
     invoke(name, input) {
+      // Reserve in submission order, before any asynchronous proposal queue.
+      if (++count > maxToolCalls) return Promise.resolve({ error: '本轮工具调用已达上限' })
       // Keep one draft even if the caller issues parallel tool calls.
       if (!isRelease(name) && name !== 'run_action') return invoke(name, input)
       const result = proposals.then(() => invoke(name, input))
@@ -402,7 +418,6 @@ export function chatTools(
   async function invoke(name: string, input: unknown) {
     let tool = registry.get(name)
     if (!tool || !valid() || !current(c)) return { error: '工具不可用或上下文已失效' }
-    if (++count > 24) return failedProposal(name, '本轮工具调用已达上限')
     if (JSON.stringify(input ?? null).length > 32000) return failedProposal(name, '工具参数过长')
     const parsed = tool.schema.strict().safeParse(input)
     if (!parsed.success)

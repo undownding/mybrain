@@ -108,6 +108,7 @@ function original(c: OpContext, previous: boolean) {
       : one<{ id: string; text: string }>(
           c.ctx,
           `SELECT id,text FROM messages WHERE role='user' AND projectId=? AND rowid<(SELECT rowid FROM messages WHERE id=?)
+    AND NOT EXISTS (SELECT 1 FROM project_unanswered WHERE messageId=messages.id)
     AND createdAt>=coalesce((SELECT at FROM context_reset WHERE projectId=?),0) ORDER BY rowid DESC LIMIT 1`,
           c.scope,
           c.userId,

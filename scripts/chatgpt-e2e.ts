@@ -26,6 +26,11 @@ let revoked = false
 // Release each stage only after the previous one was observable in the UI.
 const showTool = Promise.withResolvers<void>()
 const showAnswer = Promise.withResolvers<void>()
+const moreText = Promise.withResolvers<void>()
+const finishText = Promise.withResolvers<void>()
+let projectSearch: PromiseWithResolvers<void> | undefined
+let cancelStarted = false
+let cancelObserved = false
 const seen: string[] = []
 let nextTool: { name: string; args: object } | undefined
 let fixtures = false
@@ -73,8 +78,38 @@ globalThis.fetch = async (input, options) => {
       if (fixtures) {
         const body = String(options?.body)
         seen.push(body)
-        const last = JSON.parse(body).input.at(-1)
+        const request = JSON.parse(body)
+        const last = request.input.at(-1)
+        if (request.tools?.[0]?.type === 'web_search') {
+          assert.deepEqual(request.input, [{ role: 'user', content: 'Node.js' }])
+          assert.doesNotMatch(body, /演示项目|看看最新进展|SHARED_MARKER/)
+          if (projectSearch) await projectSearch.promise
+          const citation = { type: 'url_citation', url: 'https://nodejs.org/', title: 'Node.js 官网' }
+          const data = [
+            { type: 'response.web_search_call.completed', item_id: 'ws1' },
+            { type: 'response.output_text.annotation.added', annotation: citation },
+            { type: 'response.completed' },
+          ]
+          return new Response(data.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join(''))
+        }
+        if (last.content === '等待取消') {
+          const signal = options!.signal!
+          cancelStarted = true
+          return new Promise<Response>((_, reject) => {
+            const timeout = setTimeout(() => reject(Error('停止生成超时')), 10_000)
+            signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timeout)
+                cancelObserved = true
+                reject(signal.reason)
+              },
+              { once: true },
+            )
+          })
+        }
         const continuation = last.type === 'function_call_output'
+        const result = continuation ? JSON.parse(last.output) : null
         const event =
           nextTool && !continuation
             ? {
@@ -93,9 +128,11 @@ globalThis.fetch = async (input, options) => {
             : {
                 type: 'response.output_text.delta',
                 delta:
-                  continuation && JSON.parse(last.output).state === 'pending'
+                  result?.state === 'pending'
                     ? '请在操作卡片上核对并确认。'
-                    : '已收到消息。',
+                    : result?.sources?.length
+                      ? '已核对公开资料 [1]。未核实 [2]。'
+                      : '已收到消息。',
               }
         nextTool = undefined
         const data = [event, { type: 'response.completed' }]
@@ -116,7 +153,15 @@ globalThis.fetch = async (input, options) => {
             output_index: 1,
             item: { ...item, arguments: '{"mood":"happy"}' },
           })
-          send({ type: 'response.output_text.delta', delta: '**今日测试结果** 已就绪。' })
+          send({
+            type: 'response.output_item.added',
+            item: { type: 'message', role: 'assistant', phase: 'final_answer' },
+          })
+          send({ type: 'response.output_text.delta', delta: '**今日测试结果**\n\n' + '正文\n'.repeat(60) })
+          await moreText.promise
+          send({ type: 'response.output_text.delta', delta: '更多内容\n'.repeat(20) + '中段结束' })
+          await finishText.promise
+          send({ type: 'response.output_text.delta', delta: '\n末段\n'.repeat(20) + '已就绪。' })
           send({ type: 'response.completed' })
           controller.close()
         },
@@ -201,7 +246,12 @@ try {
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
   await page.screenshot({ path: 'test-results/chatgpt.png', animations: 'disabled' })
   await page.locator('aside nav a[href="#today"]').click()
-  await page.getByLabel('今日消息', { exact: true }).fill('看看最新进展')
+  const composer = page.getByLabel('今日消息', { exact: true })
+  const sent: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url() === origin + '/api/work/chat') sent.push(r.postDataJSON().text)
+  })
+  await composer.fill('看看最新进展')
   await button('发送今日消息').click()
   const steps = page.locator('.today-chat-log .chatSteps')
   const active = page.locator('.today-chat-log .chatSteps.active > summary')
@@ -213,6 +263,15 @@ try {
   await active.press('Enter')
   await steps.locator('ol').getByText('思考', { exact: true }).waitFor()
   await active.press('Space')
+  assert.ok(await composer.isEditable())
+  await composer.fill('/reset')
+  await composer.press('Enter')
+  await composer.press('Control+Enter')
+  assert.ok(await button('发送今日消息').isDisabled())
+  await composer.fill('下一条')
+  await composer.press('Shift+Enter')
+  await composer.pressSequentially('draft')
+  assert.equal(await composer.inputValue(), '下一条\ndraft')
   showTool.resolve()
   await active.filter({ hasText: '调整白龙表情' }).waitFor()
   await active.getByText('mybrain.set_mood', { exact: true }).waitFor()
@@ -231,15 +290,78 @@ try {
   )
   showAnswer.resolve()
   await page.locator('.today-chat-log .chatMarkdown strong').filter({ hasText: '今日测试结果' }).waitFor()
+  const log = page.getByRole('log')
+  await composer.press('Enter')
+  assert.ok(await composer.isEditable())
+  await log.evaluate((el) => {
+    el.scrollTop = 50
+  })
+  const latest = button('回到最新消息')
+  await latest.waitFor()
+  moreText.resolve()
+  await log.getByText(/中段结束/).waitFor()
+  assert.equal(await log.evaluate((el) => el.scrollTop), 50)
+  await latest.click()
+  await latest.waitFor({ state: 'hidden' })
+  finishText.resolve()
   await active.waitFor({ state: 'hidden' })
   await steps.locator('li[data-status="done"]').getByText('mybrain.set_mood', { exact: true }).waitFor()
   assert.equal(await steps.locator('.stepPreview').count(), 0)
-  await page.reload()
-  await steps.locator('summary').filter({ hasText: '已思考' }).waitFor()
-  assert.equal(await steps.getAttribute('open'), null)
-  await steps.locator('summary').click()
-  await steps.getByText('mybrain.set_mood', { exact: true }).waitFor()
+  const idle = page.locator('.today-chat-log[aria-busy=false]')
+  await idle.waitFor()
+  await log.getByText(/已就绪。/).waitFor()
+  assert.notEqual(await steps.getAttribute('open'), null)
+  assert.equal(await log.locator('[data-reveal]').count(), 0)
+  assert.ok(await log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop <= 1))
+  assert.equal(await composer.inputValue(), '下一条\ndraft')
+  assert.ok(await button('发送今日消息').isEnabled())
+  const composed = await composer.evaluate((el) =>
+    el.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true, bubbles: true }),
+    ),
+  )
+  assert.ok(composed, 'IME Enter 交给输入法')
+  assert.deepEqual(sent, ['看看最新进展'])
   fixtures = true
+  await composer.press('Enter')
+  await log.getByText('已收到消息。', { exact: true }).waitFor()
+  await idle.waitFor()
+  assert.deepEqual(sent, ['看看最新进展', '下一条\ndraft'])
+  await page.reload()
+  const firstSteps = steps.first()
+  await firstSteps.locator('summary').filter({ hasText: '已思考' }).waitFor()
+  assert.equal(await firstSteps.getAttribute('open'), null)
+  await firstSteps.locator('summary').click()
+  await firstSteps.getByText('mybrain.set_mood', { exact: true }).waitFor()
+  await composer.fill('等待取消')
+  await composer.press('Enter')
+  await active.filter({ hasText: '正在思考' }).waitFor()
+  await page.locator('.today-chat-log .chatSteps.active').getByText('思考', { exact: true }).waitFor({
+    state: 'attached',
+  })
+  await composer.fill('取消时的草稿')
+  assert.ok(cancelStarted)
+  await button('停止生成').click()
+  await idle.waitFor()
+  assert.ok(cancelObserved)
+  assert.equal(await composer.inputValue(), '取消时的草稿')
+  assert.equal(sent.length, 3)
+  const fail = Promise.withResolvers<void>()
+  await page.route('**/api/work/chat', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    await fail.promise
+    await route.fulfill({ status: 503, json: { message: '模拟发送失败' } })
+  })
+  await composer.press('Enter')
+  await button('停止生成').waitFor()
+  await composer.fill('失败时的新草稿')
+  fail.resolve()
+  await page.getByRole('alert').filter({ hasText: '模拟发送失败' }).waitFor()
+  await idle.waitFor()
+  assert.equal(await composer.inputValue(), '失败时的新草稿')
+  assert.ok(await button('发送今日消息').isEnabled())
+  assert.equal(sent.length, 4)
+  await page.unroute('**/api/work/chat')
   const snapshot = async (): Promise<AppData> => (await page.request.get(origin + '/api/work/today')).json()
   const create = await page.request.post(origin + '/api/work/projects', {
     headers: { origin },
@@ -258,7 +380,8 @@ try {
     const result = await response
     assert.equal(result.status(), expected)
     assert.equal(await result.finished(), null)
-    await page.waitForFunction(() => !document.querySelector<HTMLTextAreaElement>('textarea[readonly]'))
+    if (today) await page.locator('.today-chat-log[aria-busy="false"]').waitFor()
+    else await page.locator('.chat .log[aria-busy=false]').waitFor()
     const request = result.request().postDataJSON()
     assert.equal(request.text, text)
     assert.ok(request.requestId)
@@ -276,6 +399,16 @@ try {
   const pending = page.locator('.chatOperation[data-state="pending"]')
   const applied = page.locator('.chatOperation[data-state="applied"]')
   const rejected = page.locator('.chatOperation[data-state="rejected"]')
+  nextTool = { name: 'web_search', args: { query: 'Node.js' } }
+  await submit('today', '查一下 Node.js 的最新版本')
+  const source = page.getByRole('link', { name: /Node.js 官网/ })
+  const citation = page.getByRole('link', { name: '[1]', exact: true })
+  assert.equal(await source.getAttribute('href'), 'https://nodejs.org/')
+  assert.equal(await citation.getAttribute('href'), 'https://nodejs.org/')
+  assert.equal(await page.getByRole('link', { name: '[2]', exact: true }).count(), 0)
+  await page.reload()
+  assert.equal(await source.getAttribute('target'), '_blank')
+  assert.match((await source.getAttribute('rel'))!, /noreferrer/)
   await rejectCredential('today')
   nextTool = { name: 'create_issue', args: { projectId, title: '复测移动端', status: 'todo' } }
   const todo = '请在演示项目新增待办复测移动端'
@@ -437,6 +570,47 @@ try {
   )
   assert.equal(recorded.issues.length, after.issues.length)
   assert.equal(await pending.count(), 0)
+
+  // The same isolated search must survive history refresh in project chat.
+  // Keystrokes while waiting belong to the next draft, never to this request.
+  nextTool = { name: 'web_search', args: { query: 'Node.js' } }
+  projectSearch = Promise.withResolvers<void>()
+  const projectInput = page.getByLabel('项目消息', { exact: true })
+  const question = '查一下 Node.js 的最新版本'
+  await projectInput.fill(question)
+  await projectInput.press('Enter')
+  await page.locator('.chat .log[aria-busy=true]').waitFor()
+  assert.ok(await projectInput.isEditable())
+  await projectInput.fill('留给下次发送的项目草稿')
+  await projectInput.press('Enter')
+  assert.ok(await button('发送').isDisabled())
+  projectSearch.resolve()
+  await page.locator('.chat .log[aria-busy=false]').waitFor()
+  assert.equal(await projectInput.inputValue(), '留给下次发送的项目草稿')
+  assert.equal(await source.getAttribute('href'), 'https://nodejs.org/')
+  const projectMessages = (await snapshot()).messages.filter((m) => m.projectId === projectId)
+  assert.equal(projectMessages.at(-2)?.text, question)
+  assert.equal(projectMessages.at(-1)?.role, 'assistant')
+  await page.reload()
+  assert.equal(await source.getAttribute('target'), '_blank')
+  assert.match((await source.getAttribute('rel'))!, /noreferrer/)
+  assert.equal(await citation.getAttribute('href'), 'https://nodejs.org/')
+
+  cancelStarted = cancelObserved = false
+  const projectPost = page.waitForRequest(origin + '/api/work/conversations')
+  await projectInput.fill('等待取消')
+  await projectInput.press('Enter')
+  const turn = (await projectPost).postDataJSON()
+  await page.locator('.chat .log .chatSteps.active').filter({ hasText: '正在思考' }).waitFor()
+  await projectInput.fill('取消时的项目草稿')
+  assert.ok(cancelStarted)
+  const cancel = page.waitForRequest(origin + '/api/work/conversations/stop')
+  await button('停止生成').click()
+  assert.deepEqual((await cancel).postDataJSON(), { projectId, requestId: turn.requestId })
+  await page.locator('.chat .log[aria-busy=false]').waitFor()
+  assert.ok(cancelObserved)
+  assert.equal(await projectInput.inputValue(), '取消时的项目草稿')
+  assert.ok(await button('发送').isEnabled())
   await page.goto(settings)
   await connected.waitFor()
   page.once('dialog', (dialog) => dialog.dismiss())
@@ -457,6 +631,9 @@ try {
 } finally {
   showTool.resolve()
   showAnswer.resolve()
+  moreText.resolve()
+  finishText.resolve()
+  projectSearch?.resolve()
   await browser?.close()
   await app.close()
   auth.close()

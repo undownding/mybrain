@@ -369,8 +369,97 @@ async function mobile(page: Page) {
   await fits(page, '手机项目分组')
 }
 
-async function todayConversation(page: Page) {
-  // Hold back history so we can inspect the live reply and its handoff.
+async function conversationScroll(page: Page, phone: boolean) {
+  const log = page.locator('.today-chat-log')
+  const rail = log.locator('.chatScrollRail')
+  const composer = page.locator('.todayComposer')
+  const latest = page.getByRole('button', { name: '回到最新消息' })
+  await page.locator('.today-chat-log[aria-busy=false]').waitFor()
+  await page.locator('.today .hero').evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished))
+  })
+  await latest.waitFor({ state: 'hidden' })
+  const fixed = (await composer.boundingBox())!
+  const area = (await log.boundingBox())!
+  assert.ok(area.y + area.height <= fixed.y)
+  if (phone) {
+    assert.equal(await rail.boundingBox(), null)
+    const session = await page.context().newCDPSession(page)
+    const x = area.x + area.width / 2
+    const y = area.y + area.height / 4
+    try {
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      for (let i = 1; i <= 5; i++)
+        await session.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: y + (i * area.height) / 10 }],
+        })
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await latest.waitFor()
+    } finally {
+      await session.detach()
+    }
+    assert.equal((await composer.boundingBox())?.y, fixed.y)
+    return
+  }
+
+  const original = page.viewportSize()!
+  const turns = log.locator('.turns')
+  await page.mouse.move(0, 0)
+  for (const size of [{ ...original, width: 780 }, original]) {
+    await page.setViewportSize(size)
+    const bar = (await rail.boundingBox())!
+    const column = (await turns.boundingBox())!
+    const bounds = (await log.boundingBox())!
+    const gap = bar.x + bar.width / 2 - (column.x + column.width)
+    assert.ok(Math.abs(gap - 16) <= 1 && bar.width >= 20)
+    assert.ok(bar.y >= bounds.y && bar.y + bar.height <= bounds.y + bounds.height)
+    assert.ok(bar.x + bar.width <= bounds.x + bounds.width)
+    assert.equal(await log.evaluate((el) => getComputedStyle(el).scrollbarWidth), 'none')
+    await fits(page, '消息滚动条')
+  }
+  const appearance = (opacity: string, width: string) =>
+    page.waitForFunction(
+      ([opacity, width]) =>
+        getComputedStyle(document.querySelector('.chatScrollRail')!).opacity === opacity &&
+        getComputedStyle(document.querySelector('.chatScrollThumb')!, '::before').width === width,
+      [opacity, width],
+      { timeout: 4000 },
+    )
+  await appearance('0', '4px')
+  const thumb = (await rail.locator('.chatScrollThumb').boundingBox())!
+  const column = (await turns.boundingBox())!
+  // Start inside the expanded hit target, outside the painted 4px thumb.
+  await page.mouse.move(thumb.x + 3, thumb.y + thumb.height / 2)
+  await appearance('1', '6px')
+  await page.mouse.down()
+  await page.mouse.move(thumb.x - 40, area.y + area.height / 3, { steps: 5 })
+  const start = await page.evaluate(() => performance.now())
+  await page.mouse.up()
+  await latest.waitFor()
+  await appearance('0', '4px')
+  assert.ok((await page.evaluate(() => performance.now())) - start >= 1450)
+  assert.equal((await turns.boundingBox())?.width, column.width)
+  const middle = area.y + area.height / 2
+  for (const x of [area.x + 5, thumb.x + 12, area.x + area.width - 5]) {
+    const before = await log.evaluate((el) => el.scrollTop)
+    const overThumb = x === thumb.x + 12
+    const current = (await rail.locator('.chatScrollThumb').boundingBox())!
+    await page.mouse.move(x, overThumb ? current.y + current.height / 2 : middle)
+    await page.mouse.wheel(0, 100)
+    await page.waitForFunction((top) => document.querySelector('.today-chat-log')!.scrollTop > top, before)
+    if (!overThumb) await appearance('1', '4px')
+  }
+  await log.focus()
+  await page.keyboard.press('End')
+  await latest.waitFor({ state: 'hidden' })
+  await page.keyboard.press('PageUp')
+  await latest.waitFor()
+  assert.equal((await composer.boundingBox())?.y, fixed.y)
+}
+
+async function todayConversation(page: Page, phone: boolean) {
+  // Hold back the persisted history to check the full live message first.
   const endpoint = address + '/api/work/chat'
   const release = Promise.withResolvers<void>()
   const question = '帮我检查项目进展'
@@ -407,6 +496,8 @@ async function todayConversation(page: Page) {
     await navigate(page, 'today')
     const log = page.getByRole('log')
     const input = page.getByLabel('今日消息', { exact: true })
+    await log.locator('.today-chat-empty h2').waitFor()
+    assert.ok(await log.locator('.chatScrollRail').evaluate((el) => el.hasAttribute('hidden')))
     await input.fill(question)
     const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
     const fading =
@@ -421,9 +512,11 @@ async function todayConversation(page: Page) {
     if (fading) await fading
     const expandBanner = page.getByRole('button', { name: '展开白龙简报' })
     await expandBanner.waitFor()
+    const toggle = log.getByRole('button', { name: /(?:展开|收起)全文/ })
     const live = await log.locator('.chatMarkdown').elementHandle()
     await log.locator('strong').filter({ hasText: '报告结束' }).waitFor()
     if (reduced) assert.equal(await log.locator('[data-reveal]').count(), 0)
+    assert.equal(await toggle.count(), 0)
     assert.equal(await log.locator('.chatFold').count(), 0)
     assert.ok(await live.evaluate((el) => el.scrollHeight > 400 && el.scrollHeight <= el.clientHeight + 1))
     await log.evaluate((el) => {
@@ -436,6 +529,7 @@ async function todayConversation(page: Page) {
     assert.equal(await log.locator('.bubble').count(), 2)
     assert.ok(await live.evaluate((el) => el.isConnected), '流式正文和历史应复用同一节点')
     assert.equal(await log.locator('[data-reveal]').count(), 0)
+    assert.equal(await toggle.count(), 0)
     assert.equal(await log.locator('.chatFold').count(), 1)
     assert.equal(await log.evaluate((el) => el.scrollTop), 0)
     assert.equal(await card.getByRole('button', { name: '确认执行' }).count(), 0)
@@ -449,12 +543,16 @@ async function todayConversation(page: Page) {
     const after = await card.boundingBox()
     assert.ok(before && after && Math.abs(before.y - after.y) < 2, '展开时保留阅读位置')
     await card.getByRole('button', { name: '确认执行' }).waitFor()
+    await card.getByRole('button', { name: '收起核对详情' }).click()
+    await card.getByRole('button', { name: '展开核对详情' }).waitFor()
+    assert.equal(await card.getByRole('button', { name: '确认执行' }).count(), 0)
     await expandBanner.click()
     await input.fill(answer)
     await input.press('Enter')
     await log.getByText('收到', { exact: true }).waitFor()
     const longQuestion = log.locator('.bubble.user').last()
     assert.equal(await longQuestion.textContent(), answer)
+    assert.equal(await toggle.count(), 0)
     assert.equal(await longQuestion.locator('.chatFold').count(), 0)
     assert.ok(
       await longQuestion.evaluate((el) => el.scrollHeight > 400 && el.scrollHeight <= el.clientHeight + 1),
@@ -462,6 +560,7 @@ async function todayConversation(page: Page) {
     assert.ok(await page.getByRole('button', { name: '收起白龙简报' }).isVisible())
     assert.equal(posts, 2)
     await fits(page, '今日长消息')
+    await conversationScroll(page, phone)
   } finally {
     release.resolve()
     await page.unroute(endpoint)
@@ -494,7 +593,7 @@ async function exercise(browser: Browser, phone: boolean) {
     await page.locator('.memory').getByText(memo, { exact: true }).first().waitFor()
     await fits(page, '记忆')
     if (phone) await mobile(page)
-    await todayConversation(page)
+    await todayConversation(page, phone)
     await page.waitForFunction(() => !!navigator.serviceWorker?.controller)
     const cached = await page.evaluate(async () => {
       const names = await caches.keys()

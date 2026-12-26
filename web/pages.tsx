@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { DiscoveryButton } from './Discovery'
 import type { Issue, Message, Project } from '../server/contracts'
 import {
@@ -24,6 +24,7 @@ import {
   Plus,
   RefreshCw,
   Sparkles,
+  Square,
   Sun,
   SunMoon,
   Zap,
@@ -31,8 +32,8 @@ import {
 import { Empty, ago, go, useUI, ProjectIcon, runStates, statuses, type Popup } from './common'
 import { Companion } from './companion'
 import { TodayChat } from './TodayChat'
-import { ActivitySteps, MarkdownReply } from './ChatReply'
 import { chatStream, type ChatFrame } from './chat-stream'
+import { ActivitySteps, MarkdownReply, SearchSources } from './ChatReply'
 import { ChatOperations } from './ChatOperations'
 import {
   encodeAttachments,
@@ -41,7 +42,9 @@ import {
   useChatAttachments,
 } from './ChatAttachments'
 import type { Activity } from '../server/chat-activity'
-import { api, url } from './ui'
+import type { WebSource } from '../server/web-search'
+import { api } from './ui'
+import { chatRequest } from './chat-request'
 import { ProjectFilter, RecordSearch } from './RecordFilters'
 import { Issues, Tasks } from './Issues'
 export { Tasks }
@@ -627,20 +630,22 @@ export function Chat({
 }) {
   const { data, notify, refresh, open, mood, express } = useUI()
   const [activities, reportSteps] = useState<Activity[]>([])
+  const [sources, setSources] = useState<WebSource[]>([])
   const [draft, type] = useState(initial),
     [pending, push] = useState<{ key: string; text: string; files: File[]; saved?: string } | null>(null),
     [stream, output] = useState<ChatFrame>({ text: '' }),
     [localKeys, setLocalKeys] = useState<Record<string, string>>({}),
     [credential, setCredential] = useState(false)
   const busy = !!pending && !pending.saved
-  const attachments = useChatAttachments(busy, data.connected, draft, {
+  const attachments = useChatAttachments(busy && !!memoDraft, data.connected, draft, {
     memo,
     initialFiles,
     locked: !!memoDraft,
   })
   const log = useRef<HTMLDivElement>(null),
-    playback = useRef<AbortController | null>(null),
+    turn = useRef<ReturnType<typeof chatRequest> | null>(null),
     follow = useRef(true),
+    lastTop = useRef(0),
     mounted = useRef(true)
   const timeline: ChatRow[] = data.messages.filter((m) => m.projectId === p.id)
   // The saved reply may arrive during playback via a background refresh.
@@ -656,6 +661,7 @@ export function Chat({
       role: 'assistant',
       ...stream,
       activities,
+      sources,
       live: busy,
     }
   }
@@ -666,43 +672,52 @@ export function Chat({
     mounted.current = true
     return () => {
       mounted.current = false
-      playback.current?.abort()
+      turn.current?.abort()
+      turn.current = null
     }
   }, [])
-  useEffect(() => {
-    if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight
-  }, [timeline.length, pending, stream, activities, attachments.files])
   function trackPosition() {
     const el = log.current
-    if (el) follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36
+    if (!el || lastTop.current === el.scrollTop) return
+    lastTop.current = el.scrollTop
+    follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+  }
+  useLayoutEffect(() => {
+    const el = log.current
+    if (!el) return
+    // A scroll may reach the DOM before its event and the next stream update.
+    if (el.scrollTop < lastTop.current) trackPosition()
+    if (follow.current) {
+      el.scrollTop = el.scrollHeight
+      lastTop.current = el.scrollTop
+    }
+  }, [timeline.length, pending, stream, sources, activities, attachments.files])
+  async function stop() {
+    const controller = turn.current
+    if (!controller) return
+    const message = await controller.stop()
+    if (message && turn.current === controller) notify(message)
   }
   async function submit() {
-    if (busy || (!draft.trim() && !attachments.files.length)) return
+    if (turn.current || busy || (!draft.trim() && !attachments.files.length)) return
     const { files, ...request } = attachments.take(draft.trim())
+    follow.current = true
+    lastTop.current = 0
     const { text } = request
     setCredential(false)
     reportSteps([])
-    follow.current = true
+    setSources([])
     push({ key: request.requestId, text, files })
     type('')
     output({ text: '' })
-    const controller = (playback.current = new AbortController())
+    const controller = (turn.current = chatRequest(request.requestId, p.id))
     const player = chatStream(controller.signal, output)
     let complete = false
     let replyId: string | undefined
     try {
       const payload = await encodeAttachments(files)
-      if (!mounted.current) return
-      const res = await fetch(url('/conversations'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId: p.id,
-          ...request,
-          attachments: payload,
-          memoDraft: memoDraft?.id,
-        }),
-      })
+      if (controller.signal.aborted) return
+      const res = await controller.post({ ...request, attachments: payload, memoDraft: memoDraft?.id })
       if (res.status === 401) window.dispatchEvent(new Event('expired'))
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => null)
@@ -713,16 +728,21 @@ export function Chat({
       let buf = ''
       for (;;) {
         const { done, value } = await reader.read()
-        if (done) break
-        buf += value
+        if (controller.signal.aborted) return
+        buf += done ? '\n' : value
         const chunks = buf.split('\n')
         buf = chunks.pop()!
         for (const chunk of chunks) {
+          if (!chunk.trim()) continue
           const msg = JSON.parse(chunk)
           if (msg.error) throw Error(msg.error)
-          if (msg.done) complete = true
-          if (!mounted.current) continue
+          if (msg.done) {
+            controller.finish(msg.stopped)
+            if (msg.stopped) return
+            complete = true
+          }
           if (msg.activities) reportSteps(msg.activities)
+          if (msg.sources) setSources(msg.sources)
           if (msg.userId) setLocalKeys((keys) => ({ ...keys, [msg.userId]: request.requestId + '-user' }))
           if (msg.replyId) {
             replyId = msg.replyId
@@ -732,20 +752,25 @@ export function Chat({
           if (msg.mood) express(msg.mood)
           if (msg.runId) open({ type: 'run', id: msg.runId })
         }
+        if (done) break
       }
       if (!complete) throw Error('回复中断，请先核对历史记录。')
       await player.drain()
-      if (!mounted.current) return
+      if (controller.signal.aborted) return
       attachments.sent()
     } catch (e) {
-      if (mounted.current) {
-        type((current) => current || draft)
-        if (files.length) attachments.restore(files)
+      if (!controller.signal.aborted) {
+        attachments.restore(type)
         notify((e as Error).message)
       }
     } finally {
       player.stop()
-      if (mounted.current) {
+      if (turn.current === controller) {
+        if (controller.signal.aborted) {
+          express('idle')
+          if (!controller.submitted) attachments.restore(type)
+          attachments.sent()
+        }
         await refresh().catch(() => notify('暂时无法刷新记录，请刷新页面后核对结果。'))
         // Close only the picker that initiated this save. Re-read the
         // original Today message so its receipt replaces the draft action.
@@ -753,6 +778,7 @@ export function Chat({
           memoDraft.onSaved()
           open(null)
         }
+        turn.current = null
         // A competing poll can supersede refresh(). Keep the final text
         // visible until its persisted counterpart is actually in the log.
         push((current) => (complete && replyId && current ? { ...current, saved: replyId } : null))
@@ -777,11 +803,16 @@ export function Chat({
       <div
         className="log"
         ref={log}
+        tabIndex={0}
+        aria-busy={busy}
         onScroll={trackPosition}
         onClickCapture={(event) => {
           if (!(event.target as Element).closest('.foldToggle, .chatSteps summary')) return
           follow.current = false
-          requestAnimationFrame(trackPosition)
+          requestAnimationFrame(() => {
+            lastTop.current = -1
+            trackPosition()
+          })
         }}
       >
         {!timeline.length && (
@@ -800,7 +831,8 @@ export function Chat({
               {m.role === 'assistant' ? (
                 <>
                   <ActivitySteps items={m.activities ?? []} live={m.live && !m.text} />
-                  {m.text && <MarkdownReply text={m.text} fades={m.fades} />}
+                  {m.text && <MarkdownReply text={m.text} fades={m.fades} sources={m.sources} />}
+                  {m.sources && <SearchSources sources={m.sources} />}
                   <ChatOperations operations={m.operations} scope={p.id} />
                 </>
               ) : (
@@ -840,24 +872,28 @@ export function Chat({
         )}
         {attachments.preview}
         <textarea
-          ref={attachments.input}
+          {...attachments.textarea(type, submit)}
           placeholder={attachments.isNote ? '输入备忘内容…' : '给白龙发消息…'}
           aria-label="项目消息"
           maxLength={10000}
-          readOnly={busy}
-          value={draft}
-          onChange={(e) => type(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              void submit()
-            }
-          }}
+          readOnly={busy && !!memoDraft}
         />
         <div className="split">
           <div className="actions">
             {attachments.picker}
             {attachments.memoButton}
+            {busy && !memoDraft && (
+              <button
+                type="button"
+                className="textBtn"
+                aria-label="停止生成"
+                title="停止生成，已完成的操作不会撤销"
+                onClick={stop}
+              >
+                <Square size={14} fill="currentColor" />
+                停止
+              </button>
+            )}
           </div>
           <button
             disabled={(!draft.trim() && !attachments.files.length) || busy}

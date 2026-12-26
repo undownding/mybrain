@@ -1,7 +1,6 @@
-import { Readable } from 'node:stream'
-import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import { modelError } from './agent-auth.ts'
+import { responseEvents } from './response-events.ts'
 import type { ActivityLog, FinishActivity } from './chat-activity.ts'
 
 export const moods = ['idle', 'happy', 'thinking', 'concerned', 'celebrate', 'working'] as const
@@ -75,7 +74,7 @@ export type Advertised = Map<string, string>
 type Pending = { call: Call; finish: FinishActivity }
 type StartedItem = { call: Started; finish: FinishActivity }
 
-export function argumentsFor(call: Call) {
+function argumentsFor(call: Call) {
   try {
     const parsed: unknown = JSON.parse(call.arguments)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
@@ -95,116 +94,106 @@ export async function streamReply(
   onMood?: (mood: string) => void,
 ) {
   if (!response.ok) throw modelError(response.status)
-  if (!response.body) throw new Error('未收到 ChatGPT 数据流')
-  const input = Readable.from(response.body, { objectMode: false })
-  const lines = createInterface({ input, crlfDelay: Infinity })
   let done = false,
     mood = '',
-    bytes = 0,
     final = false
   const workbench = names.size > 0
   const started = new Map<number, StartedItem>()
   const seen = new Set<string>()
   const buffered: string[] = []
-  const calls: Pending[] = []
-  const streamed: ReplyItem[] = []
+  const calls: (Pending & { index: number })[] = []
+  const streamed: { item: ReplyItem; index: number }[] = []
   let completed: unknown[] | undefined
   const start = (name: string) =>
     activity.start({
       kind: 'tool',
       tool: 'mybrain.' + name,
       label: name === 'set_mood' ? '调整白龙表情' : names.get(name)!,
-      detail: name === 'set_mood' ? '正在检查表情参数' : '正在核对工具请求',
+      detail:
+        name === 'set_mood'
+          ? '正在检查表情参数'
+          : name === 'web_search'
+            ? '正在核查公开资料'
+            : '正在核对工具请求',
     })
-  function record(call: Call, finish?: FinishActivity) {
+  function record(call: Call, finish?: FinishActivity, index = calls.length) {
     if (call.name === 'set_mood' ? !onMood : !names.has(call.name)) malformed()
     if (call.call_id) {
       if (seen.has(call.call_id) || used.has(call.call_id)) malformed()
       seen.add(call.call_id)
     }
     if (calls.length >= 32) malformed()
-    calls.push({ call, finish: finish ?? start(call.name) })
+    calls.push({ call, finish: finish ?? start(call.name), index })
   }
-  try {
-    for await (const line of lines) {
-      bytes += line.length
-      if (bytes > 8_000_000) throw Error('ChatGPT 响应过长，请缩小请求范围。')
-      if (!line.startsWith('data:')) continue
-      const data = line.slice(5).trim()
-      if (data === '[DONE]') break
-      let event
-      try {
-        event = JSON.parse(data)
-      } catch {
-        throw new Error('ChatGPT 数据流格式异常，请重试')
-      }
-      if (!event || typeof event !== 'object') throw Error('ChatGPT 数据流格式异常，请重试')
-      if (
-        event.type === 'response.output_item.added' &&
-        event.item?.type === 'message' &&
-        event.item.role === 'assistant' &&
-        event.item.phase === 'final_answer'
-      ) {
-        if (workbench && !final) buffered.length = 0
-        final = true
-      }
-      if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
-        if (!workbench || final) {
-          if (event.delta.trim()) thinking('done', '已开始生成回复')
-          delta?.(event.delta)
-        }
-        buffered.push(event.delta)
-      }
-      if (event.type === 'response.output_item.added' || event.type === 'response.output_item.done') {
-        const item = event.item
-        if (item?.type === 'function_call') {
-          // Dream and the legacy expression-only path cannot execute workbench actions.
-          if (!workbench && (!onMood || item.name !== 'set_mood')) continue
-          const parsed = startedCall.safeParse(item)
-          if (!parsed.success) malformed()
-          const call = parsed.data
-          if (call.name === 'set_mood' ? !onMood : !names.has(call.name)) malformed()
-          const index = event.output_index ?? 0
-          if (!Number.isSafeInteger(index) || index < 0) malformed()
-          if (event.type === 'response.output_item.added') {
-            if (started.has(index) || started.size >= 32) malformed()
-            started.set(index, { call, finish: start(call.name) })
-          } else {
-            const completedCall = parseCall(item)
-            const begin = started.get(index)
-            if (begin && !matches(begin.call, completedCall)) malformed()
-            started.delete(index)
-            record(completedCall, begin?.finish)
-            if (completedCall.call_id) streamed.push(completedCall)
-          }
-        } else if (workbench && event.type === 'response.output_item.done') {
-          const replay = replayItem(item)
-          if (replay) streamed.push(replay)
-        }
-      }
-      if (event.type === 'response.completed') {
-        if (event.response?.status !== undefined && event.response.status !== 'completed') malformed()
-        if (event.response?.output !== undefined) {
-          if (!Array.isArray(event.response.output)) malformed()
-          completed = event.response.output
-        }
-        done = true
-        break
-      }
-      if (['response.failed', 'response.incomplete', 'error'].includes(event.type))
-        throw new Error('ChatGPT 未完成响应，请检查用量与模型权限')
+  for await (const event of responseEvents(response)) {
+    if (
+      event.type === 'response.output_item.added' &&
+      event.item?.type === 'message' &&
+      event.item.role === 'assistant' &&
+      event.item.phase === 'final_answer'
+    ) {
+      if (workbench && !final) buffered.length = 0
+      final = true
     }
-  } finally {
-    lines.close()
-    input.destroy()
+    if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
+      if (!workbench || final) {
+        if (event.delta.trim()) thinking('done', '已开始生成回复')
+        delta?.(event.delta)
+      }
+      buffered.push(event.delta)
+    }
+    if (event.type === 'response.output_item.added' || event.type === 'response.output_item.done') {
+      const item = event.item
+      if (item?.type === 'function_call') {
+        // Dream and the legacy expression-only path cannot execute workbench actions.
+        if (!workbench && (!onMood || item.name !== 'set_mood')) continue
+        const parsed = startedCall.safeParse(item)
+        if (!parsed.success) malformed()
+        const call = parsed.data
+        if (call.name === 'set_mood' ? !onMood : !names.has(call.name)) malformed()
+        const index = event.output_index ?? 0
+        if (!Number.isSafeInteger(index) || index < 0) malformed()
+        if (event.type === 'response.output_item.added') {
+          if (started.has(index) || started.size >= 32) malformed()
+          started.set(index, { call, finish: start(call.name) })
+        } else {
+          const completedCall = parseCall(item)
+          const begin = started.get(index)
+          if (begin && !matches(begin.call, completedCall)) malformed()
+          started.delete(index)
+          record(completedCall, begin?.finish, event.output_index)
+          if (completedCall.call_id)
+            streamed.push({ item: completedCall, index: event.output_index ?? streamed.length })
+        }
+      } else if (workbench && event.type === 'response.output_item.done') {
+        const replay = replayItem(item)
+        if (replay) streamed.push({ item: replay, index: event.output_index ?? streamed.length })
+      }
+    }
+    if (event.type === 'response.completed') {
+      if (event.response?.status !== undefined && event.response.status !== 'completed') malformed()
+      if (event.response?.output !== undefined) {
+        if (!Array.isArray(event.response.output)) malformed()
+        completed = event.response.output
+      }
+      done = true
+      break
+    }
+    if (['response.failed', 'response.incomplete', 'error'].includes(event.type))
+      throw new Error('ChatGPT 未完成响应，请检查用量与模型权限')
   }
   if (!done) throw new Error('ChatGPT 响应中断，请重试')
   if (started.size) malformed()
 
+  // Parallel calls can finish out of order. Use the model's output order
+  // both for budget admission and for the stateless replay.
+  calls.sort((a, b) => a.index - b.index)
+  let replay = streamed.sort((a, b) => a.index - b.index).map((entry) => entry.item)
   // Some providers only include the complete items on response.completed.
   // When both representations exist, require them to agree before any effect.
-  let replay = streamed
-  if (workbench && completed) {
+  // The subscription endpoint can send all items separately followed by
+  // response.completed with output: []. Only compare a populated snapshot.
+  if (workbench && completed?.length) {
     replay = []
     const fromStream = calls.length > 0
     let index = 0
@@ -228,24 +217,40 @@ export async function streamReply(
     }
     if (index !== calls.length) malformed()
   }
-  const actions = calls.filter((c) => c.call.name !== 'set_mood')
-  if (final && actions.length) malformed()
-  if (actions.length > remaining) throw Error('本轮工具调用数量达到限制，请缩小请求范围。')
+  const hasActions = calls.some((c) => c.call.name !== 'set_mood')
+  if (final && hasActions) malformed()
   for (const callId of seen) used.add(callId)
 
-  const expressions = new Map<string, unknown>()
+  // Reserve slots in model order, including expressions. Even a declined
+  // parallel call needs a matching output for the tool-free continuation.
+  const actions: (Pending & { args: object })[] = []
+  const outputs = new Map<string, unknown>()
   for (const { call, finish } of calls) {
-    if (call.name !== 'set_mood') continue
-    const valid = moodPayload.safeParse(argumentsFor(call))
+    const args = argumentsFor(call)
+    if (!remaining || !args) {
+      const error = remaining
+        ? '参数必须是有效的 JSON 对象。该调用未执行。'
+        : '本轮工具调用额度已用完，该调用未执行。'
+      finish('error', error)
+      if (call.call_id) outputs.set(call.call_id, { error })
+      continue
+    }
+    if (call.name !== 'set_mood') {
+      remaining--
+      actions.push({ call, finish, args })
+      continue
+    }
+    const valid = moodPayload.safeParse(args)
     if (valid.success) {
+      remaining--
       mood = valid.data.mood
       onMood?.(mood)
       finish('done', '已切换为「' + moodLabels[valid.data.mood] + '」')
     } else finish('error', '表情参数无效')
-    if (call.call_id) expressions.set(call.call_id, { ok: valid.success })
+    if (call.call_id) outputs.set(call.call_id, { ok: valid.success })
   }
   let result = buffered.join('')
-  if (actions.length) thinking('done', '已核对工具请求')
+  if (hasActions) thinking('done', '已核对工具请求')
   else {
     if (!result && completed) {
       const responses = completed.map((v) => assistant.safeParse(v))
@@ -258,5 +263,5 @@ export async function streamReply(
     if (mood || result.trim()) thinking('done', mood ? '已收到表情指令' : '已收到回复')
     if (workbench && !final) for (const chunk of buffered) delta?.(chunk)
   }
-  return { result, mood, actions, replay, expressions }
+  return { result, mood, hasActions, actions, replay, outputs, remaining }
 }

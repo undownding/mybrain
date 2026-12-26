@@ -177,6 +177,60 @@
   scrollbar-width: thin;
   scrollbar-color: var(--strong-line) transparent;
 }
+.chatScrollLayer {
+  display: none;
+}
+@media (min-width: 711px) and (hover: hover) and (pointer: fine) {
+  .today-chat-log {
+    scrollbar-width: none;
+  }
+  .today-chat-log::-webkit-scrollbar {
+    display: none;
+  }
+  /* Keeping the overlay inside the log preserves wheel scrolling over the
+     thumb and both margins. The 24px target is centered 16px past the text. */
+  .chatScrollLayer {
+    display: block;
+    position: sticky;
+    top: 0;
+    height: 0;
+    z-index: 1;
+  }
+  .chatScrollRail {
+    position: absolute;
+    top: 16px;
+    left: calc((100% + var(--turn-width)) / 2 + 4px);
+    width: 24px;
+    overflow: clip;
+    user-select: none;
+    opacity: 0;
+    transition: opacity 180ms;
+  }
+  .chatScrollRail:is(:hover, .showScroll, .dragging) {
+    opacity: 1;
+    transition-duration: 80ms;
+  }
+  .chatScrollThumb {
+    display: grid;
+    justify-items: center;
+    cursor: grab;
+  }
+  .chatScrollThumb::before {
+    content: '';
+    width: 4px;
+    background: color-mix(in srgb, var(--ink) 36%, transparent);
+    border-radius: 99px;
+    transition: width 120ms;
+  }
+  .chatScrollThumb:hover::before,
+  .dragging .chatScrollThumb::before {
+    width: 6px;
+    background: color-mix(in srgb, var(--ink) 54%, transparent);
+  }
+  .dragging .chatScrollThumb {
+    cursor: grabbing;
+  }
+}
 .today-chat-log .turns {
   width: var(--turn-width);
   margin: 0 auto;
@@ -552,6 +606,19 @@
     transform: rotate(360deg);
   }
 }
+.chatSources {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.chatSources a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .chatMarkdown {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -876,6 +943,10 @@
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  .chatScrollRail,
+  .chatScrollThumb::before {
+    transition: none;
+  }
   .today .hero {
     --brief-motion: 0s;
   }

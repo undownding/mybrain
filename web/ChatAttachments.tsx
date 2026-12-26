@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ClipboardEvent, DragEvent } from 'react'
+import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Download, FileText, NotebookPen, Paperclip, X } from 'lucide-react'
 import { maxAttachmentBytes, maxAttachments } from '../server/chat-limits'
@@ -87,6 +87,10 @@ export function useChatAttachments(
     if (!canShare) setShare(false)
   }, [canShare])
   const retry = useRef<DraftRequest | null>(null)
+  const edited = useRef(false)
+  function markEdited() {
+    edited.current = true
+  }
   const [error, report] = useState('')
   const [dragging, drag] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
@@ -108,6 +112,7 @@ export function useChatAttachments(
     const total = [...(issueFiles ?? []), ...merged]
     if (total.length > maxAttachments || total.reduce((sum, f) => sum + f.size, 0) > maxAttachmentBytes)
       return report(limit)
+    markEdited()
     report('')
     setShare(false)
     setFiles(merged)
@@ -139,6 +144,7 @@ export function useChatAttachments(
     },
   }
   function memo(value: boolean) {
+    markEdited()
     setNote(value)
     if (value) setShare(false)
     input.current?.focus({ preventScroll: true })
@@ -150,6 +156,22 @@ export function useChatAttachments(
     dragging,
     isNote,
     memo,
+    textarea(type: (value: string) => void, submit: () => void) {
+      return {
+        ref: input,
+        value: draft,
+        onCompositionStart: markEdited,
+        onChange(e: ChangeEvent<HTMLTextAreaElement>) {
+          markEdited()
+          type(e.target.value)
+        },
+        onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+          e.preventDefault()
+          if (!e.repeat) submit()
+        },
+      }
+    },
     take(text: string, reset = false): DraftRequest {
       // A context reset never carries a draft or its attachments.
       if (reset) {
@@ -169,15 +191,25 @@ export function useChatAttachments(
         : { text, files, requestId: requestId(), mode, shareAttachments }
       retry.current = request
       report('')
+      // A new draft must never inherit a previous write or share.
+      edited.current = false
       setFiles([])
+      if (!locked) setNote(false)
+      setShare(false)
       return request
     },
-    sent(keepDraft = false) {
+    sent() {
       retry.current = null
-      // Saving one note must never turn the following chat into a write.
-      if (!keepDraft) setNote(false)
     },
-    restore: setFiles,
+    restore(type: (value: string) => void) {
+      // Restore the submitted snapshot only if the new draft was untouched.
+      // Even typing and deleting everything is a deliberate edit.
+      if (edited.current) return
+      type(draft)
+      setFiles(files)
+      setNote(isNote)
+      setShare(shareAttachments)
+    },
     memoButton: (
       <button
         type="button"
@@ -233,6 +265,7 @@ export function useChatAttachments(
           readOnly={locked}
           label={issueFiles ? '待添加附件' : undefined}
           remove={(index) => {
+            markEdited()
             setFiles(files.filter((_, i) => i !== index))
             report('')
           }}
@@ -245,7 +278,10 @@ export function useChatAttachments(
                   type="checkbox"
                   aria-label="允许 ChatGPT 读取附件"
                   checked={shareAttachments}
-                  onChange={(e) => setShare(e.currentTarget.checked)}
+                  onChange={(e) => {
+                    markEdited()
+                    setShare(e.currentTarget.checked)
+                  }}
                   disabled={busy}
                 />
                 {shareAttachments ? '将可读附件内容发给 ChatGPT' : '附件仅保存在本机，勾选后可发给 ChatGPT'}

@@ -122,6 +122,26 @@ it('streams and persists safe snapshots of local and model work, retaining legac
   expect(events.at(-1)).toMatchObject({ done: true })
 })
 
+it('streams and reloads web sources with the correct reply without adding them to later prompts', async () => {
+  const sources = [{ title: 'Node.js', url: 'https://nodejs.org/' }]
+  vi.mocked(chat).mockImplementationOnce(async (...args) => {
+    expect(args[8]?.searchText).toBe('查询 Node.js')
+    args[8]?.onSources?.(sources)
+    args[4]?.('结果 [1]')
+    return '结果 [1]'
+  })
+  const events = await say('查询 Node.js')
+  expect(events).toContainEqual({ sources })
+  await stop()
+  start()
+  const history = (await read()).messages
+  expect(history[0].sources).toBeUndefined()
+  expect(history[1].sources).toEqual(sources)
+  await say('下一条')
+  expect(JSON.stringify(vi.mocked(chat).mock.calls.at(-1)?.[3])).not.toContain('nodejs.org')
+  expect((await read()).messages.at(-1)?.sources).toBeUndefined()
+})
+
 it('closes interrupted activity and keeps sensitive payloads out of its stored detail', async () => {
   vi.mocked(chat).mockImplementationOnce(
     async (_ctx, _model, _instructions, _messages, _delta, _mood, report) => {
@@ -285,6 +305,52 @@ it('不解析固定话术，设置工具只留确认卡且重放不会再次调�
   for (const table of ['issues', 'runs', 'projects', 'messages', 'memories'])
     expect(one(spaces.work, 'SELECT 1 FROM ' + table)).toBeUndefined()
   expect(chat).toHaveBeenCalledTimes(3)
+})
+
+it('stops only the matching request, preserves context and rejects late tools and deltas', async () => {
+  await say('之前的问题')
+  const requestId = randomUUID()
+  const started = Promise.withResolvers<AbortSignal>()
+  const waiting = Promise.withResolvers<void>()
+  const cancel = async (id: string) =>
+    (await app.inject({ method: 'POST', url: '/api/work/chat/stop', payload: { requestId: id } })).json()
+  vi.mocked(chat).mockImplementationOnce(async (...args) => {
+    await args[7]?.invoke('update_settings', { digestTime: '10:00', weekends: false })
+    started.resolve(args[8]!.signal!)
+    await waiting.promise
+    await args[7]?.invoke('update_settings', { digestTime: '11:00', weekends: false })
+    args[8]?.onSources?.([{ title: 'Node.js', url: 'https://nodejs.org/' }])
+    args[4]?.('迟到的答复')
+    return '迟到的答复'
+  })
+  const old = say('把晨报时间改为十点', 'work', requestId)
+  const signal = await started.promise
+  try {
+    expect(await cancel(randomUUID())).toEqual({ stopped: false })
+    expect(signal.aborted).toBe(false)
+    expect(one(spaces.work, 'SELECT 1 FROM chat_operations')).toBeDefined()
+    expect(await cancel(requestId)).toEqual({ stopped: true })
+    expect(signal.aborted).toBe(true)
+    expect(await cancel(requestId)).toEqual({ stopped: false })
+    await say('继续之前的问题')
+  } finally {
+    waiting.resolve()
+  }
+  expect((await old).filter((e) => !e.activities)).toEqual([{ done: true, stopped: true, userId: 3 }])
+  expect(one(spaces.work, 'SELECT 1 FROM chat_operations')).toBeUndefined()
+  expect(one(spaces.work, 'SELECT 1 FROM chat_web_sources')).toBeUndefined()
+  expect(vi.mocked(chat).mock.calls.at(-1)?.[3]).toEqual([
+    { role: 'user', text: '之前的问题' },
+    { role: 'assistant', text: '已收到' },
+    { role: 'user', text: '继续之前的问题' },
+  ])
+  expect((await read()).messages.map((m) => m.text)).toEqual([
+    '之前的问题',
+    '已收到',
+    '把晨报时间改为十点',
+    '继续之前的问题',
+    '已收到',
+  ])
 })
 
 it('drops late deltas and replies across reset and rejects overlapping requests in one space', async () => {

@@ -14,7 +14,14 @@ import {
   saveMemory,
 } from './workspace-actions.ts'
 export { forget } from './workspace-actions.ts'
-import { remember, chatTools, toolContext, bindOperations, withOperations } from './chat-tools.ts'
+import {
+  remember,
+  chatTools,
+  toolContext,
+  bindOperations,
+  discardProposals,
+  withOperations,
+} from './chat-tools.ts'
 import { z } from 'zod'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { one, all, write, tx, settings, secret } from './db.ts'
@@ -53,10 +60,16 @@ export function snapshot(ctx: Space): AppData {
       ctx,
       withAttachments(
         ctx,
-        all<Message & { activity?: string }>(
+        all<Message & { activity?: string; links?: string }>(
           ctx,
-          `SELECT m.*,moods.mood,a.value AS activity FROM messages m LEFT JOIN project_activities a ON a.messageId=m.id LEFT JOIN moods ON m.id=moods.messageId ORDER BY m.createdAt,m.rowid`,
-        ).map(({ activity, ...m }) => (activity ? { ...m, activities: JSON.parse(activity) } : m)),
+          `SELECT m.*,moods.mood,a.value AS activity,s.links FROM messages m
+           LEFT JOIN project_activities a ON a.messageId=m.id LEFT JOIN moods ON m.id=moods.messageId
+           LEFT JOIN chat_web_sources s ON s.messageId=m.id ORDER BY m.createdAt,m.rowid`,
+        ).map(({ activity, links, ...m }) => ({
+          ...m,
+          ...(activity && { activities: JSON.parse(activity) }),
+          ...(links && { sources: JSON.parse(links) }),
+        })),
       ),
     ),
     suggestions: all(ctx, "SELECT * FROM suggestions WHERE state='active' ORDER BY createdAt DESC"),
@@ -74,6 +87,8 @@ export function snapshot(ctx: Space): AppData {
     now: Date.now(),
   }
 }
+type ProjectTurn = { requestId?: string; controller: AbortController; onStop?: () => void }
+
 export async function converse(
   ctx: Space,
   projectId: string,
@@ -81,6 +96,7 @@ export async function converse(
   send: (chunk: object) => void,
   files: PreparedAttachment[] = [],
   opt: SendOptions = { mode: 'chat', shareAttachments: false },
+  turn: ProjectTurn = { controller: new AbortController() },
 ) {
   const project = lookup<Project>(ctx, 'projects', projectId)
   const local = opt.mode === 'memo'
@@ -142,13 +158,23 @@ export async function converse(
           opt.memoDraft,
         )
       }
-      return { sourceId, receipt }
+      return { sourceId, receipt, replyId: reply }
     }
+    // Project history has no replyTo column. Keep interrupted questions visible
+    // but omit them (including attachments) from subsequent model requests.
+    write(ctx, 'INSERT INTO project_unanswered VALUES(?)', sourceId)
     return { sourceId }
   })
   if (!source) return send({ done: true, duplicate: true })
   if (source.receipt)
-    return send({ done: true, memo: source.receipt, issueId: source.receipt.issueId, mood: 'happy' })
+    return send({
+      done: true,
+      userId: source.sourceId,
+      replyId: source.replyId,
+      memo: source.receipt,
+      issueId: source.receipt.issueId,
+      mood: 'happy',
+    })
   send({ userId: source.sourceId })
   let mood = 'idle',
     answer = ''
@@ -157,7 +183,24 @@ export async function converse(
     one<{ at: number }>(ctx, 'SELECT at FROM context_reset WHERE projectId=?', projectId)?.at ?? 0
   const generation = reset()
   let log: import('./chat-activity.ts').Activity[] = []
-  const session = chatTools(ctx, projectId, source.sourceId, text, () => generation === reset())
+  let sources: Message['sources']
+  const { signal } = turn.controller
+  const current = () => !signal.aborted && generation === reset()
+  const session = chatTools(ctx, projectId, source.sourceId, text, current)
+  const publish = (event: object) => {
+    if (!signal.aborted) send(event)
+  }
+  turn.onStop = () => {
+    tx(ctx, () => {
+      discardProposals(ctx, projectId, source.sourceId)
+      // save_memo may already have committed while the model was continuing.
+      const memo = session.savedMemo
+      if (!memo || !current() || !one(ctx, 'SELECT 1 FROM memories WHERE id=?', memo.memoryId)) return
+      const reply = insertMessage(ctx, projectId, 'assistant', memoConfirmation(memo), 'happy')
+      write(ctx, 'INSERT INTO response_sources VALUES(?,?)', reply, memo.memoryId)
+      write(ctx, 'DELETE FROM project_unanswered WHERE messageId=?', source.sourceId)
+    })
+  }
   if (files.length && (!online || (!text && !opt.shareAttachments))) {
     answer = '已将 ' + files.length + ' 个附件保存在本机，未将附件交给模型。'
   } else if (files.length && !text && files.every((f) => f.kind === 'file')) {
@@ -177,9 +220,12 @@ export async function converse(
     )
     const messages = all<Message>(
       ctx,
-      'SELECT * FROM messages WHERE projectId=? AND createdAt>=? ORDER BY createdAt DESC,rowid DESC LIMIT 24',
+      `SELECT * FROM messages WHERE projectId=? AND createdAt>=?
+       AND (id=? OR NOT EXISTS (SELECT 1 FROM project_unanswered WHERE messageId=messages.id))
+       ORDER BY createdAt DESC,rowid DESC LIMIT 24`,
       projectId,
       generation,
+      source.sourceId,
     ).reverse()
     const prs = all(
       ctx,
@@ -196,18 +242,27 @@ export async function converse(
         config.model,
         instructions,
         modelMessages(ctx, messages),
-        (delta) => send({ delta }),
+        (delta) => publish({ delta }),
         (m) => {
           mood = m
-          send({ mood })
+          publish({ mood })
         },
         (activities) => {
           log = activities
-          send({ activities })
+          publish({ activities })
         },
         session,
+        {
+          signal,
+          searchText: text,
+          onSources: (links) => {
+            sources = links
+            publish({ sources })
+          },
+        },
       )
     } catch (e) {
+      sources = undefined
       answer = '对话请求未完成。' + (e instanceof Error ? e.message : '请检查订阅连接。')
       mood = 'concerned'
     }
@@ -225,11 +280,20 @@ export async function converse(
       : '已保存对话。当前为本地模式，可勾选「存为备忘」。连接 ChatGPT 后可以继续向我提问。'
     mood = hits.length ? 'thinking' : 'idle'
   }
+  if (signal.aborted) return send({ done: true, stopped: true, userId: source.sourceId })
   const replyId = tx(ctx, () => {
-    if (generation !== reset() || !one(ctx, 'SELECT 1 FROM messages WHERE id=?', source.sourceId)) return
+    if (!current() || !one(ctx, 'SELECT 1 FROM messages WHERE id=?', source.sourceId)) return
+    write(ctx, 'DELETE FROM project_unanswered WHERE messageId=?', source.sourceId)
     const reply = insertMessage(ctx, projectId, 'assistant', answer, mood)
     bindOperations(ctx, projectId, source.sourceId, reply)
     if (log.length) write(ctx, 'INSERT INTO project_activities VALUES(?,?)', reply, JSON.stringify(log))
+    if (sources?.length)
+      write(
+        ctx,
+        'INSERT INTO chat_web_sources(messageId,links) VALUES(?,?)',
+        reply,
+        JSON.stringify(sources),
+      )
     if (session.savedMemo)
       write(
         ctx,
@@ -241,7 +305,14 @@ export async function converse(
       write(ctx, 'INSERT OR IGNORE INTO response_sources SELECT ?,id FROM memories WHERE id=?', reply, m.id)
     return reply
   })
-  send({ done: true, replyId, mood, memo: session.savedMemo, issueId: session.savedMemo?.issueId })
+  send({
+    done: true,
+    userId: source.sourceId,
+    replyId,
+    mood,
+    memo: session.savedMemo,
+    issueId: session.savedMemo?.issueId,
+  })
 }
 export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest) => Space) {
   const api = '/api/:space'
@@ -301,6 +372,21 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
   })
   post('/issues/todo', todoPatch, toggleTodo)
   post('/memories', memo, saveMemory)
+  const pending = new Map<string, ProjectTurn>()
+  const turnKey = (ctx: Space, projectId: string) => JSON.stringify([ctx.dir, projectId])
+  post(
+    '/conversations/stop',
+    z.object({ projectId: id, requestId: chatFields.requestId.unwrap() }).strict(),
+    (ctx, { projectId, requestId }) => {
+      const key = turnKey(ctx, projectId)
+      const active = pending.get(key)
+      if (active?.requestId !== requestId) return { stopped: false }
+      active.onStop?.()
+      pending.delete(key)
+      active.controller.abort('stopped')
+      return { stopped: true }
+    },
+  )
   app.post(api + '/conversations', { bodyLimit: chatBodyLimit }, async (req, reply) => {
     const input = z
       .object({ projectId: id, ...chatFields, memoDraft: z.number().int().positive().optional() })
@@ -312,6 +398,9 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
     lookup(ctx, 'projects', projectId)
     const files = await prepareAttachments(text, attachments)
     if (reply.raw.destroyed) return
+    const key = turnKey(ctx, projectId)
+    if (pending.has(key)) fail('白龙正在回复，请稍后再试', 409)
+    const turn: ProjectTurn = { requestId: input.requestId, controller: new AbortController() }
     reply.hijack()
     reply.raw.writeHead(200, {
       'Content-Type': 'application/x-ndjson; charset=utf-8',
@@ -321,8 +410,9 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
     const send = (v: object) => {
       if (!reply.raw.destroyed) reply.raw.write(JSON.stringify(v) + '\n')
     }
+    pending.set(key, turn)
     try {
-      await converse(ctx, projectId, text, send, files, options(input))
+      await converse(ctx, projectId, text, send, files, options(input), turn)
     } catch (e) {
       send({
         error:
@@ -330,8 +420,10 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
             ? (e as Error).message
             : '处理失败，请检查对话和设置。',
       })
+    } finally {
+      if (pending.get(key) === turn) pending.delete(key)
+      reply.raw.end()
     }
-    reply.raw.end()
   })
   post('/suggestions/dismiss', z.object({ id }), (ctx, v) => {
     write(ctx, "UPDATE suggestions SET state='dismissed' WHERE id=?", v.id)

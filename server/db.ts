@@ -64,6 +64,12 @@ export function initializeToday(ctx: Space) {
       messageId INTEGER PRIMARY KEY REFERENCES today_messages(id) ON DELETE CASCADE,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS chat_web_sources (
+      todayId INTEGER UNIQUE REFERENCES today_messages(id) ON DELETE CASCADE,
+      messageId TEXT UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+      links TEXT NOT NULL,
+      CHECK ((messageId IS NULL) <> (todayId IS NULL))
+    );
   `)
 }
 
@@ -130,6 +136,7 @@ export function openSpace(scope: Scope, root = rootDir): Space {
   );
   CREATE INDEX IF NOT EXISTS chat_attachments_project ON chat_attachments(messageId);
   CREATE TABLE IF NOT EXISTS project_activities(messageId TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS project_unanswered(messageId TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);
   CREATE TABLE IF NOT EXISTS run_materials(runId TEXT REFERENCES runs(id) ON DELETE CASCADE,attachmentId TEXT REFERENCES chat_attachments(id) ON DELETE CASCADE,digest TEXT NOT NULL, PRIMARY KEY(runId,attachmentId));
   CREATE INDEX IF NOT EXISTS chat_attachments_today ON chat_attachments(todayId);`)
   return ctx

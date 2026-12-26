@@ -23,7 +23,8 @@ import { SignJWT, generateKeyPair, exportJWK } from 'jose'
 import { chat, connected, discard, execute } from '../server/agent.ts'
 import { codexTurn } from '../server/agent-codex.ts'
 import { beginLogin, logout, accessToken } from '../server/agent-auth.ts'
-import { defaults, openSpace, saveSettings, write } from '../server/db.ts'
+import { all, defaults, openSpace, saveSettings, write } from '../server/db.ts'
+import { chatTools } from '../server/chat-tools.ts'
 import { previewGit } from '../server/task-git.ts'
 import { propose } from '../server/tasks.ts'
 import type { AgentRequest, Repo, Run, Space } from '../server/contracts.ts'
@@ -422,7 +423,7 @@ it('rejects incomplete, unauthorized and conflicting calls before invoking any t
     [valid],
     [valid, { ...complete, response: { output: [{ ...valid.item, arguments: '{}' }] } }],
     [toolCall('save_memo', 'oversized', { x: 'a'.repeat(24_001) }), complete],
-    [...Array.from({ length: 17 }, (_, i) => toolCall('lookup_project', 'c' + i)), complete],
+    [...Array.from({ length: 33 }, (_, i) => toolCall('lookup_project', 'c' + i)), complete],
   ]) {
     send.mockResolvedValueOnce(stream(text('我已写入'), ...events))
     await expect(chat(ctx, 'demo', '', [...messages], delta, undefined, undefined, tools)).rejects.toThrow()
@@ -518,20 +519,219 @@ it('does not replay a write after a repeated id, upstream failure or interrupted
   }
 })
 
-it('caps multi-round requests and gives the model one final chance to explain partial work without tools', async () => {
+it('allows 25 sequential calls, then a tool-free summary, and resets the budget on the next turn', async () => {
   credentials()
   const send = vi.fn()
-  for (let i = 0; i < 6; i++)
+  for (let i = 0; i < 25; i++)
     send.mockResolvedValueOnce(stream(toolCall('lookup_project', 'id' + i), complete))
-  send.mockResolvedValueOnce(stream(text('仅取得部分结果。'), complete))
+  send
+    .mockResolvedValueOnce(stream(toolCall(), text('仅取得部分结果。'), complete))
+    .mockResolvedValueOnce(stream(toolCall('lookup_project', 'id0'), complete))
+    .mockResolvedValueOnce(stream(text('新一轮。'), complete))
   vi.stubGlobal('fetch', send)
   const invoke = vi.fn().mockResolvedValue({ ok: true })
-  expect(
-    await chat(ctx, 'demo', '', [...messages], undefined, undefined, undefined, { definitions, invoke }),
-  ).toContain('部分结果')
-  expect(invoke).toHaveBeenCalledTimes(6)
+  const ask = () =>
+    chat(ctx, 'demo', '', [...messages], undefined, undefined, undefined, { definitions, invoke })
+  expect(await ask()).toContain('部分结果')
+  expect(invoke).toHaveBeenCalledTimes(25)
+  expect(JSON.parse(send.mock.calls[25][1].body).tools).toBeUndefined()
+  expect(await ask()).toContain('新一轮')
+  expect(invoke).toHaveBeenCalledTimes(26)
+})
+
+it('admits the 25th call in model order and declines the 26th without creating an extra confirmation', async () => {
+  credentials()
+  write(ctx, "INSERT INTO today_messages(id,role,text,createdAt) VALUES(1,'user','新建项目',1)")
+  const session = chatTools(ctx, 'today', 1, '新建项目', () => true)
+  const invoke = vi.spyOn(session, 'invoke')
+  const batch = [
+    ...Array.from({ length: 24 }, (_, i) => toolCall('list_projects', 'project' + i, {})),
+    toolCall('create_project', 'allowed', { name: '项目甲' }),
+    toolCall('create_project', 'declined', { name: '项目乙' }),
+  ]
+  const done = batch.map((event, output_index) => ({ ...event, output_index }))
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(
+      stream(...done.toReversed(), { ...complete, response: { output: batch.map((event) => event.item) } }),
+    )
+    .mockResolvedValueOnce(stream(text('项目甲待确认。'), complete))
+  vi.stubGlobal('fetch', send)
+  const answer = await chat(ctx, 'demo', '', [...messages], undefined, undefined, undefined, session)
+  expect(answer).toContain('待确认')
+  expect(invoke).toHaveBeenCalledTimes(25)
+  expect(invoke).toHaveBeenLastCalledWith('create_project', { name: '项目甲' })
+  expect(await session.invoke('create_project', { name: '直接调用' })).toMatchObject({
+    error: expect.stringContaining('上限'),
+  })
+  expect(all(ctx, 'SELECT title,state FROM chat_operations')).toEqual([
+    { title: '新建项目 · 项目甲', state: 'pending' },
+  ])
+  expect(all(ctx, 'SELECT * FROM projects')).toEqual([])
+  const summary = JSON.parse(send.mock.calls[1][1].body)
+  expect(summary.tools).toBeUndefined()
+  const results = summary.input.filter((item: { type: string }) => item.type === 'function_call_output')
+  expect(results).toHaveLength(26)
+  expect(results).toContainEqual(
+    expect.objectContaining({ call_id: 'declined', output: expect.stringContaining('未执行') }),
+  )
+})
+
+it('counts mood, search and failed calls across batches without charging malformed JSON', async () => {
+  credentials()
+  const query = 'Node.js'
+  const first = [
+    { ...toolCall().item, arguments: '{' },
+    ...Array.from({ length: 23 }, (_, i) => toolCall('lookup_project', 'p' + i).item),
+  ]
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(stream({ ...complete, response: { output: first } }))
+    .mockResolvedValueOnce(
+      stream(
+        toolCall('set_mood', 'mood', { mood: 'happy' }),
+        toolCall('web_search', 'allowed', { query }),
+        toolCall('web_search', 'excess', { query }),
+        toolCall('set_mood', 'ignored', { mood: 'idle' }),
+        toolCall('save_memo', 'declined'),
+        complete,
+      ),
+    )
+    .mockResolvedValueOnce(
+      stream(
+        { type: 'response.web_search_call.completed', item_id: 'web_1' },
+        {
+          type: 'response.output_text.annotation.added',
+          annotation: { type: 'url_citation', url: 'https://nodejs.org/' },
+        },
+        complete,
+      ),
+    )
+    .mockResolvedValueOnce(stream(text('已结束。'), complete))
+  vi.stubGlobal('fetch', send)
+  const invoke = vi.fn().mockRejectedValueOnce(Error('失败')).mockResolvedValue({ ok: true })
+  const mood = vi.fn()
+  const searchText = '请查询 ' + query
+  const answer = await chat(
+    ctx,
+    'demo',
+    '',
+    [{ role: 'user', text: searchText }],
+    undefined,
+    mood,
+    undefined,
+    { definitions, invoke },
+    { searchText },
+  )
+  expect(answer).toBe('已结束。')
+  expect(invoke).toHaveBeenCalledTimes(23)
+  expect(invoke).not.toHaveBeenCalledWith('save_memo', expect.anything())
+  expect(mood.mock.calls).toEqual([['happy']])
+  expect(send).toHaveBeenCalledTimes(4)
+  expect(JSON.parse(send.mock.calls[2][1].body)).toMatchObject({
+    tools: [{ type: 'web_search' }],
+  })
+  expect(JSON.parse(send.mock.calls[3][1].body).tools).toBeUndefined()
+})
+
+it('keeps streamed calls with an empty final snapshot and charges each native search once', async () => {
+  credentials()
+  const query = 'Node.js'
+  const batch = [
+    ...Array.from({ length: 23 }, (_, i) => toolCall('lookup_project', 'p' + i)),
+    toolCall('web_search', 'search', { query }),
+  ]
+  const end = { ...complete, response: { status: 'completed', output: [] } }
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(stream(...batch.map((e, output_index) => ({ ...e, output_index })), end))
+    .mockResolvedValueOnce(
+      stream(
+        ...['ws1', 'ws2'].flatMap((id) => [
+          { type: 'response.web_search_call.in_progress', item_id: id },
+          { type: 'response.web_search_call.completed', item_id: id },
+          { type: 'response.output_item.done', item: { type: 'web_search_call', id, status: 'completed' } },
+        ]),
+        {
+          type: 'response.output_text.annotation.added',
+          annotation: { type: 'url_citation', url: 'https://nodejs.org/' },
+        },
+        end,
+      ),
+    )
+    .mockResolvedValueOnce(stream(text('来源 [1]'), end))
+  vi.stubGlobal('fetch', send)
+  const invoke = vi.fn().mockResolvedValue({ ok: true })
+  const onSources = vi.fn()
+  const answer = await chat(
+    ctx,
+    'demo',
+    '',
+    [{ role: 'user', text: query }],
+    undefined,
+    undefined,
+    undefined,
+    { definitions, invoke },
+    { searchText: query, onSources },
+  )
+  expect(answer).toBe('来源 [1]')
+  expect(invoke).toHaveBeenCalledTimes(23)
+  expect(onSources).toHaveBeenCalledWith([{ title: '', url: 'https://nodejs.org/' }])
+  expect(JSON.parse(send.mock.calls[2][1].body).tools).toBeUndefined()
+})
+
+it('continues the private conversation when the chosen model rejects native search', async () => {
+  credentials()
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(stream(toolCall('web_search', 'search', { query: 'Node.js' }), complete))
+    .mockResolvedValueOnce(new Response('private-error', { status: 400 }))
+    .mockResolvedValueOnce(stream(text('无法联网核实。'), complete))
+  vi.stubGlobal('fetch', send)
+  const onSources = vi.fn()
+  const invoke = vi.fn()
+  const searchText = '请查 Node.js'
+  const answer = await chat(
+    ctx,
+    'demo',
+    'private-project',
+    [...messages, { role: 'user', text: searchText }],
+    undefined,
+    undefined,
+    undefined,
+    { definitions, invoke },
+    { searchText, onSources },
+  )
+  expect(answer).toBe('无法联网核实。')
+  expect(onSources).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
+  const requests = send.mock.calls.map(([, opts]) => JSON.parse(opts.body))
+  expect(requests[1]).toMatchObject({ model: 'demo', input: [{ role: 'user', content: 'Node.js' }] })
+  expect(JSON.stringify(requests[1])).not.toMatch(/private-project|分析近期进展/)
+  expect(requests[2].input.at(-1).output).toContain('未核实')
+  expect(requests[2].tools[0].tools).not.toContainEqual(expect.objectContaining({ name: 'web_search' }))
+  expect(JSON.stringify(requests)).not.toContain('private-error')
+})
+
+it('stops repeated malformed calls after six rounds even when no tool ran', async () => {
+  credentials()
+  const send = vi.fn()
+  for (let i = 0; i < 6; i++) {
+    const event = toolCall('lookup_project', 'bad' + i)
+    send.mockResolvedValueOnce(stream({ ...event, item: { ...event.item, arguments: '{' } }, complete))
+  }
+  send.mockResolvedValueOnce(stream(text('未能查询。'), complete))
+  vi.stubGlobal('fetch', send)
+  const invoke = vi.fn()
+  const answer = await chat(ctx, 'demo', '', [...messages], undefined, undefined, undefined, {
+    definitions,
+    invoke,
+  })
+  expect(answer).toBe('未能查询。')
+  expect(invoke).not.toHaveBeenCalled()
   expect(JSON.parse(send.mock.calls[6][1].body).tools).toBeUndefined()
 })
+
 it('does not leak data, fall back to a paid key, or treat interrupted streams as success', async () => {
   vi.stubEnv('OPENAI_API_KEY', 'paid')
   const send = vi

@@ -38,6 +38,7 @@ export type ChatOperation = {
   updatedAt: number
 }
 export type Message = {
+  sources?: import('./web-search.ts').WebSource[]
   operations?: ChatOperation[]
   activities?: import('./chat-activity.ts').Activity[]
   attachments?: ChatAttachment[]
