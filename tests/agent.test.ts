@@ -658,7 +658,7 @@ if(process.argv[2]==='mcp'){
 const fs=require('node:fs'), lines=require('node:readline').createInterface({input:process.stdin})
 const send=msg=>console.log(JSON.stringify(msg))
 const turnId='turn'
-let threadId='thread',resumed=false, permissions, authenticated=false
+let threadId='thread',resumed=false, permissions, authenticated=false,created=false,named=false
 lines.on('line',line=>{
   const {id,method,result,params}=JSON.parse(line)
   if(method==='initialize')send({id,result:{}})
@@ -679,6 +679,9 @@ lines.on('line',line=>{
     if(!authenticated||params.modelProvider!=='openai'||'model' in params)process.exit(7)
     resumed=method!=='thread/start'
     if((params.threadId==='legacy')!==(method==='thread/fork'))process.exit(8)
+    created=method!=='thread/resume'
+    if(created!==(params.threadSource==='user'))process.exit(9)
+    if(method==='thread/fork' && !params.deferGoalContinuation)process.exit(10)
     threadId=method==='thread/fork'?'forked':params.threadId||'thread'
     permissions=params.config.permissions[params.permissions].filesystem
     if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
@@ -686,7 +689,14 @@ lines.on('line',line=>{
       approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:params.permissions},
       sandbox:{type:'workspaceWrite',networkAccess:false}}})
   }
+  if(method==='thread/name/set'){
+    if(!created || params.threadId!==threadId || params.name!=='MyBrain · modify')process.exit(11)
+    named=true
+    if(threadId==='forked')send({id,error:{code:-32601,message:'unsupported'}})
+    else send({id,result:{}})
+  }
   if(method==='turn/start'){
+    if(created!==named)process.exit(12)
     fs.writeFileSync(${JSON.stringify(join(root, 'launch.json'))}, JSON.stringify({
       home:process.env.HOME, codexHome:process.env.CODEX_HOME, args:process.argv.slice(2), input:params.input, permissions
     }))
@@ -779,6 +789,7 @@ lines.on('line',line=>{
   await execute(req)
   expect(run.threadId).toBe('forked')
   expect(req.event).toHaveBeenCalledWith('status', expect.stringContaining('旧会话历史'))
+  expect(req.event).toHaveBeenCalledWith('warning', expect.stringContaining('会话标题'))
   await execute(req)
   expect(run.threadId).toBe('forked')
   expect(run.worktree).toBe(tree)
@@ -1041,6 +1052,13 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect(body).not.toContain('do-not-forward')
       const threadId = run.threadId
       expect(threadId).toBeTruthy()
+      const named = (id: string) =>
+        readFileSync(join(home, 'session_index.jsonl'), 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+          .some((entry) => entry.id === id && entry.thread_name === 'MyBrain · ' + run.title)
+      expect(named(threadId!)).toBe(true)
       expect(readFileSync(configPath, 'utf8')).toBe(config)
 
       // Recreate a pre-upgrade task. Only its rollout remains in MyBrain.
@@ -1068,6 +1086,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect((await execute(req)).summary).toBe('local fixture')
       expect(run.threadId).not.toBe(threadId)
       const fork = run.threadId!
+      expect(named(fork)).toBe(true)
       const migrated = join(home, 'sessions', rollout!)
       expect(readFileSync(migrated, 'utf8')).toBe(original)
       expect(JSON.stringify(calls[3].body.input)).toContain('local fixture')

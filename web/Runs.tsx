@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FileDiff, FileText, ListChecks, ScrollText } from 'lucide-react'
+import { ChevronRight, ExternalLink, FileDiff, FileText, ListChecks, ScrollText } from 'lucide-react'
 import type { Run, RunEvent, TaskGit } from '../server/contracts'
 import { MarkdownReply } from './ChatReply'
 import { GitFields, gitSelection } from './GitFields'
@@ -222,6 +222,8 @@ function DiffView({ files }: { files: ReturnType<typeof splitDiff> }) {
   )
 }
 
+const threadUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 function ContextInfo({ result, repo, expanded }: { result: Detail; repo?: string; expanded: boolean }) {
   const { run, git } = result
   return (
@@ -258,7 +260,23 @@ function ContextInfo({ result, repo, expanded }: { result: Detail; repo?: string
             工作树 · <code>{run.worktree}</code>
           </p>
         )}
-        {run.threadId && <code>Codex 会话 ID · {run.threadId}</code>}
+        {run.threadId && (
+          <p>
+            Codex 会话 ID · <code className="select-all">{run.threadId}</code>
+          </p>
+        )}
+        {run.threadId && threadUuid.test(run.threadId) && (
+          <>
+            <p>
+              <a className="btn" href={`codex://threads/${run.threadId}`}>
+                在 Codex 打开 <ExternalLink size={14} />
+              </a>
+            </p>
+            <small>
+              在 Codex 桌面端选择 Worker 所在主机，也可在「最近」中搜索「MyBrain · {run.title}」。
+            </small>
+          </>
+        )}
       </div>
     </details>
   )

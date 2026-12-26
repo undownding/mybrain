@@ -10,7 +10,7 @@ import { openaiProxyEnv } from './openai-fetch.ts'
 import { all, privateDir } from './db.ts'
 import { codexHome, hostMcpEnv, migrateThread } from './codex-home.ts'
 import type { AgentRequest } from './contracts.ts'
-import { taskText } from './record-title.ts'
+import { recordTitle, taskText } from './record-title.ts'
 
 const provider = 'openai'
 const legacyProvider = 'openai_chatgpt_plan'
@@ -303,6 +303,11 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
       const packet = JSON.parse(line) as Rpc
       const { id, method, result: reply, error } = packet
       const p = packet.params ?? {}
+      if (!method && id === 'name') {
+        // Naming is cosmetic. Never retry or interrupt a turn because of it.
+        if (error) req.event('warning', '未能设置 Codex 会话标题，仍可从执行记录查看会话 ID。')
+        continue
+      }
       if (error) throw new Error('Codex 请求失败 (' + error.code + ') ' + error.message.slice(0, 500))
       if (method && id != null) {
         const answer = await approval(req, method, p)
@@ -341,6 +346,8 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
           method: forkLegacy ? 'thread/fork' : threadId ? 'thread/resume' : 'thread/start',
           params: {
             ...(threadId && { threadId, excludeTurns: true }),
+            ...((!threadId || forkLegacy) && { threadSource: 'user' }),
+            ...(forkLegacy && { deferGoalContinuation: true }),
             cwd: tree,
             modelProvider: provider,
             runtimeWorkspaceRoots: [tree],
@@ -372,6 +379,12 @@ export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) 
         )
           throw new Error('Codex 未应用本机登录、指定会话或隔离策略，已停止执行。请检查版本及配置。')
         if (forkLegacy) req.event('status', '已沿用旧会话历史创建本机 Codex 会话，保留原工作树和原会话。')
+        // Task worktrees can appear in Recents outside the original project.
+        // Leave any title the user set in Codex alone when resuming.
+        if ((!threadId || forkLegacy) && !reply.thread.name) {
+          const name = 'MyBrain · ' + (req.run.title || recordTitle(req.run.goal))
+          send({ id: 'name', method: 'thread/name/set', params: { threadId: nextId, name } })
+        }
         threadId = nextId
         req.progress({ threadId: nextId })
         req.event('status', '本机 Codex 已就绪 · ' + reply.model)

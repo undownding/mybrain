@@ -218,16 +218,24 @@ try {
     // Session details must arrive over SSE even without a new log or status.
     const ctx = openSpace('work', home)
     const threadId = crypto.randomUUID()
+    const openThread = dialog.getByRole('link', { name: '在 Codex 打开' })
     const worktree = join(ctx.dir, 'trees', tag)
     const done = Promise.withResolvers<void>()
     const job = runNext(ctx, async ({ progress }) => {
       await dialog.getByText('执行中 · ' + repo).waitFor()
+      const invalid = threadId + '?prompt=ignored'
+      progress({ threadId: invalid })
+      await dialog.getByText(invalid, { exact: true }).waitFor()
+      assert.equal(await openThread.count(), 0)
       progress({ threadId, worktree })
       await done.promise
       return { summary: '', diff: '' }
     })
     try {
-      await dialog.getByText('Codex 会话 ID · ' + threadId).waitFor()
+      await dialog.getByText('Codex 会话 ID · ' + threadId, { exact: true }).waitFor()
+      assert.equal(await openThread.getAttribute('href'), 'codex://threads/' + threadId)
+      await dialog.getByText('MyBrain · ' + taskTitle, { exact: false }).scrollIntoViewIfNeeded()
+      await capture(page, 'codex-link-' + tag)
       await dialog.getByText(worktree, { exact: true }).waitFor()
       await button(page, '中断').click()
       await button(page, '继续执行').waitFor()
