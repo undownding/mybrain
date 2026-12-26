@@ -109,19 +109,20 @@ function safeLabel(value: string) {
 
 type Target = { projectId?: string | null; issueId?: string | null }
 function target(c: OpContext, request: Target) {
+  const scope = c.replyProjectId ?? c.scope
   const issueId = request.issueId ?? null
   const issue = issueId
     ? one<{ projectId: string; title: string }>(
         c.ctx,
         "SELECT projectId,title FROM issues WHERE id=? AND (?='today' OR projectId=?)",
         issueId,
-        c.scope,
-        c.scope,
+        scope,
+        scope,
       )
     : undefined
   if (issueId && !issue) invalid('找不到要提醒的事项。', 404)
-  const projectId = request.projectId ?? issue?.projectId ?? (c.scope === 'today' ? null : c.scope)
-  if ((c.scope !== 'today' && projectId !== c.scope) || (issue && issue.projectId !== projectId))
+  const projectId = request.projectId ?? issue?.projectId ?? (scope === 'today' ? null : scope)
+  if ((scope !== 'today' && projectId !== scope) || (issue && issue.projectId !== projectId))
     invalid('请核对提醒的项目和事项归属。', 403)
   const project = projectId
     ? one<{ name: string }>(c.ctx, 'SELECT name FROM projects WHERE id=?', projectId)
@@ -216,7 +217,8 @@ function find(c: OpContext, args: z.infer<typeof list>) {
 function change(c: OpContext, args: z.infer<typeof cancel> | z.infer<typeof reschedule>) {
   initializeReminders(c.ctx)
   const row = one<Reminder>(c.ctx, 'SELECT * FROM reminders WHERE id=?', args.reminderId)
-  if (!row || (c.scope !== 'today' && row.projectId !== c.scope)) invalid('在当前范围找不到该提醒。', 404)
+  const scope = c.replyProjectId ?? c.scope
+  if (!row || (scope !== 'today' && row.projectId !== scope)) invalid('在当前范围找不到该提醒。', 404)
   if (row.state !== 'scheduled' || row.at <= c.now) invalid('该提醒已到期或已取消。', 409)
   const binding = target(c, row)
   const at = 'at' in args ? time(args.at, c.now) : null

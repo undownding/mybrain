@@ -261,7 +261,7 @@ function store(ctx: Space, p: Progress) {
   if (one(ctx, 'SELECT 1 FROM forgotten WHERE id=? UNION ALL SELECT 1 FROM versions WHERE id=?', id, id))
     return 0
   const text = 'Codex · ' + p.label + ' · ' + p.text
-  return Number(
+  const saved = Number(
     write(
       ctx,
       `
@@ -276,6 +276,20 @@ function store(ctx: Space, p: Progress) {
       p.at,
     ).changes,
   )
+  // Only an actual import of an external, primary session is a new lead.
+  // MyBrain's own runs already have an authoritative task handoff.
+  if (saved && p.source.startsWith('session:') && settings(ctx).codexSessions) {
+    write(
+      ctx,
+      `INSERT OR REPLACE INTO followup_checks
+      (source,projectId,repoId,progressId,progressVersion,createdAt)
+      SELECT 'progress:'||m.id,m.projectId,?,m.id,m.version,m.updatedAt FROM memories m
+      JOIN followup_projects p ON p.projectId=m.projectId WHERE m.id=? AND m.updatedAt>=p.enabledAt`,
+      p.repo.id,
+      id,
+    )
+  }
+  return saved
 }
 
 export async function importCodexProgress(

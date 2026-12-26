@@ -129,6 +129,8 @@ export type Popup = {
     | 'new'
   id?: string
   pid?: string
+  showDiff?: boolean
+  handoff?: { id: string; version: string }
   query?: string
   files?: File[]
   action?: 'chat' | 'memo'
@@ -138,6 +140,8 @@ export const go = (page: string) => {
   location.hash = page
 }
 export type UI = {
+  focusedFollowup?: string
+  focusFollowup: (card?: import('../server/contracts').Followup) => void
   data: AppData
   refresh: () => Promise<void>
   notify: (text: string) => void

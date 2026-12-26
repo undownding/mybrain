@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import type { OpContext } from './ops-types.ts'
+import type { OpContext, ReadScope } from './ops-types.ts'
 import type { Issue, Memory, Project, Repo, Run } from './contracts.ts'
 import { lookup } from './tasks.ts'
 import { invalid } from './ext-policy.ts'
@@ -8,7 +8,11 @@ import { invalid } from './ext-policy.ts'
 export const key = z.string().trim().min(1).max(128)
 export const query = z.string().trim().max(200).optional()
 export const offset = z.number().int().min(0).max(100000).optional()
-export function projectScope(c: OpContext, requested?: string) {
+export function projectScope(c: ReadScope, requested?: string) {
+  if (c.replyProjectId) {
+    if (requested && c.replyProjectId !== requested) invalid('请勿在跟进回复中操作其他项目。', 403)
+    return c.replyProjectId
+  }
   if (c.scope !== 'today' && requested && c.scope !== requested)
     invalid('请到目标项目或今日对话操作。', 403)
   return c.scope === 'today' ? requested : c.scope
@@ -18,7 +22,7 @@ export function project(c: OpContext, id: string) {
   return lookup<Project>(c.ctx, 'projects', id)
 }
 export function item<T extends 'repos' | 'issues' | 'memories' | 'runs'>(
-  c: OpContext,
+  c: ReadScope,
   type: T,
   id: string,
 ) {

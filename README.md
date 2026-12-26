@@ -25,13 +25,13 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-也可以运行 `pnpm build`，再分别用 `pnpm start` 和 `pnpm worker` 启动。只运行 Web 时，确认后的 Codex 任务、单次提醒、夜间整理、晨报和自动备份会等待 Worker。默认端口 4317，可通过 `PORT` 修改。
+也可以运行 `pnpm build`，再分别用 `pnpm start` 和 `pnpm worker` 启动。只运行 Web 时，确认后的 Codex 任务、白龙跟进、单次提醒、夜间整理、晨报和自动备份会等待 Worker。默认端口 4317，可通过 `PORT` 修改。
 
 ## 第一次使用
 
 1. 打开[项目](http://localhost:4317/#projects)，点「从 Codex 发现」，预览近 7 天的 Git 仓库，批量确认名称、分组和绑定。要持续导入，在「设置 → 基本设置」打开「Codex 自动发现项目」并确认。也可用加号手动新建项目。在项目对话中点亮「存为备忘」，输入「移动端登录偶尔超时」后发送。本条会直接保存到项目记忆和收件箱，下一条恢复普通对话。在「事项」切换列表或看板，在「长期记忆」核对原话、置顶、更正或遗忘。无需模型即可记录和检索。
 2. 在「PR 与仓库」核对或补充 GitHub 绑定，默认通过运行服务的用户已登录的 `gh` 只读核查 PR。未登录时可在「设置 → 连接与权限」添加备用只读令牌。默认按上海时区次日晚核查，第三天早晨复核。证据不完整时不会推断问题尚未解决。详见[记忆与晨报](docs/evidence.md)。
-3. 使用白龙在线对话或 AI 夜间整理时，在本机浏览器打开[设置 → 连接与权限](http://localhost:4317/#settings/connection)，点击「Continue with ChatGPT」并按提示授权，浏览器会自动返回工作台。所有项目共用一次登录。只有开启 AI 夜间整理后才会在夜间使用模型。订阅不足时不会切换到付费 API。
+3. 使用白龙在线对话或 AI 夜间整理时，在本机浏览器打开[设置 → 连接与权限](http://localhost:4317/#settings/connection)，点击「Continue with ChatGPT」并按提示授权，浏览器会自动返回工作台。所有项目共用一次登录。AI 夜间整理和项目的「主动发现」独立授权，两者都可能在后台使用订阅。订阅不足时不会切换到付费 API。
 4. 安装 Codex CLI，用 Worker 的系统账号运行 `codex login`，选择 ChatGPT 登录。核对项目绑定的本地仓库路径后，在事项中点击「交给 Codex」即可派工，无需连接白龙的 ChatGPT 订阅。已连接白龙时也可以说「让 Codex 检查登录超时并补测试」。任务使用本机 Codex 的登录账号、模型、Skills 和 MCP，会话保存在该账号的 `CODEX_HOME`（默认 `~/.codex`）。确认后可从「执行记录」看日志、审批、继续或验收。接受结果保留独立工作树，主分支不自动合并。详见[订阅和执行](docs/agent.md#授权和验收任务)。
 5. 说「把晨报改到九点，周末不要提醒」，在对话卡片中核对差异并点「确认执行」。[连接与权限](docs/extensions.md)中的项目 Skills 和 MCP 授权仅供白龙对话使用。付费生图默认关闭，独立配置，月限额按请求次数计算。
 6. 绑定本地 Git 根目录后，可到「设置 → 基本设置」开启「整理 Codex 会话」，预览并确认后点击「立即整理」。夜间也会自动整理最近 7 天的完成回复和执行摘要。在「长期记忆」搜索 `Codex ·` 查看结果。此功能默认关闭。
@@ -82,6 +82,10 @@ pnpm dev
 
 ## 白龙副官
 
+已交办的任务遇到审批、受阻、失败、意外中断或待验收时，白龙会在原对话交接。可以点卡片上的「回复」接着聊，或从「今日概览」返回原卡。普通执行日志仍在「执行记录」。
+
+在「项目 → 白龙跟进」按项目开启「主动发现」，可额外核对 PR 合并后的验收缺项、外部 Codex 进展、历史决策冲突和验收后待整合的改动。开启后，已连接的 ChatGPT 可只读研判相关文字片段。派工、继续、验收和提交仍需本人操作。详见[使用说明和本地验收](docs/bailong-proactive.md#使用与验收)。
+
 白龙占用今日简报和对话标题中的固定区域，没有拖动、游走或飞行行为。对话可通过 `mybrain.set_mood` 切换六种表情。项目明确的进展还可通过 `mybrain.save_memo` 保存到本机。任务状态也能切换动作。启用减少动态效果或不适合透明 WebM 的浏览器会使用对应静态帧。
 
 使用 [jingh12312-rgb/bailong-desktop-pet v0.5.1](https://github.com/jingh12312-rgb/bailong-desktop-pet/releases/tag/v0.5.1) 的原始透明 WebM。遵循[作者素材说明](https://github.com/jingh12312-rgb/bailong-desktop-pet/blob/main/ASSETS.md)，素材仅放入本机私有数据目录，不打包到构建产物中。请勿未经授权再分发或商用。
@@ -102,6 +106,6 @@ pnpm e2e
 node scripts/preview.ts
 ```
 
-回归测试使用临时目录和模拟数据。可选的真实 CLI 测试需要 Linux Codex 沙箱和回环端口，模型由本地测试进程模拟。浏览器验收需要 Chrome 或 Playwright Chromium。预览脚本使用 Chrome，生成的桌面与手机示例截图位于 `test-results/`。测试及预览均不会导入示例项目到真实工作台。
+回归测试使用临时目录和模拟数据。可选的真实 CLI 测试需要 Linux Codex 沙箱和回环端口，模型由本地测试进程模拟。浏览器验收需要 Chrome 或 Playwright Chromium。单独验收白龙主动跟进可运行 `pnpm run e2e:followups`，脚本自动构建到临时目录。预览脚本使用 Chrome，生成的桌面与手机示例截图位于 `test-results/`。测试及预览均不会导入示例项目到真实工作台。
 
 如需迁移到其他主机，可另行参阅[部署指南](docs/deployment.md)。

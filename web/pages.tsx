@@ -32,6 +32,7 @@ import {
 import { Empty, ago, go, useUI, ProjectIcon, runStates, statuses, type Popup } from './common'
 import { Companion } from './companion'
 import { TodayChat } from './TodayChat'
+import { FollowupLinks, FollowupSettings, useFollowupChat } from './Followups'
 import { chatStream, type ChatFrame } from './chat-stream'
 import { ActivitySteps, MarkdownReply, SearchSources } from './ChatReply'
 import { ChatOperations } from './ChatOperations'
@@ -103,9 +104,16 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
               ? 4
               : 5
   const items = data.issues
-    .filter((i) => i.status !== 'done' && (!i.snoozeUntil || i.snoozeUntil <= data.now))
+    .filter(
+      (i) =>
+        i.status !== 'done' &&
+        (!i.snoozeUntil || i.snoozeUntil <= data.now) &&
+        !data.followups.some((c) => c.issueId === i.id),
+    )
     .sort((a, b) => rank(a) - rank(b) || (a.dueAt || Infinity) - (b.dueAt || Infinity))
-  const needs = data.runs.filter((r) => ['approval', 'proposed'].includes(r.status))
+  const needs = data.runs.filter(
+    (r) => ['approval', 'proposed'].includes(r.status) && !data.followedRuns.includes(r.id),
+  )
   const ongoing = data.runs.some((r) => r.status === 'running')
   const recent = [
     ...data.issues.map((i) => ({
@@ -126,24 +134,32 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
       .filter((m) => !m.sourceId)
       .map((m) => ({ id: m.id, type: 'memory' as const, time: m.updatedAt, info: '记忆', title: m.text })),
   ]
+    .filter(
+      (entry) =>
+        !data.followups.some(
+          (c) => c.issueId === entry.id || c.runId === entry.id || c.memoryId === entry.id,
+        ),
+    )
     .sort((a, b) => b.time - a.time)
     .slice(0, 5)
   const follow = items.filter((i) => ['blocked', 'review'].includes(i.status)).length
   const target = data.projects[0]
   const brief = !target
     ? '我是白龙，今天想先做点什么？'
-    : needs.length
-      ? '有 ' + needs.length + ' 个执行请求在等你确认。'
-      : follow
-        ? '有 ' + follow + ' 件事项需要你验收或解除阻塞。'
-        : items.length
-          ? '今天有 ' +
-            items.length +
-            ' 件事待推进。' +
-            (data.suggestions.length
-              ? '我整理了 ' + data.suggestions.length + ' 条跟进建议。'
-              : '先从最重要的一件开始吧。')
-          : '当前没有待办。想起什么，随时和我说。'
+    : data.followups.length
+      ? '有 ' + data.followups.length + ' 条跟进等你查看，已收在今日概览。'
+      : needs.length
+        ? '有 ' + needs.length + ' 个执行请求在等你确认。'
+        : follow
+          ? '有 ' + follow + ' 件事项需要你验收或解除阻塞。'
+          : items.length
+            ? '今天有 ' +
+              items.length +
+              ' 件事待推进。' +
+              (data.suggestions.length
+                ? '我整理了 ' + data.suggestions.length + ' 条跟进建议。'
+                : '先从最重要的一件开始吧。')
+            : '当前没有待办。想起什么，随时和我说。'
   return (
     <div className="today">
       <section className={heroExpanded ? 'hero' : 'hero heroCollapsed'}>
@@ -222,6 +238,11 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
                 <X />
               </button>
             </div>
+            {!!data.followups.length && (
+              <div className="panel pad">
+                <FollowupLinks />
+              </div>
+            )}
             <section className="panel pad">
               <div className="heading">
                 <h2>
@@ -246,7 +267,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
                   {expanded ? '收起' : '还有 ' + (items.length - Math.max(0, 3 - needs.length)) + ' 件事项'}
                 </button>
               )}
-              {!items.length && !needs.length && (
+              {!items.length && !needs.length && !data.followups.length && (
                 <Empty>
                   <Check /> 暂无待推进的事项
                 </Empty>
@@ -259,30 +280,32 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
                 添加事项
               </button>
             </section>
-            <section className="panel pad">
-              <div className="heading">
-                <h2>
-                  <Sparkles />
-                  白龙的建议
-                </h2>
-                <button className="textBtn" onClick={() => open({ type: 'notices' })}>
-                  查看全部
-                  <ChevronRight />
-                </button>
-              </div>
-              {data.suggestions.slice(0, 3).map((s) => (
-                <button
-                  className="suggestion"
-                  key={s.id}
-                  onClick={() => open({ type: 'issue', id: s.issueId! })}
-                >
-                  <b>{s.title}</b>
-                  <p>{s.detail}</p>
-                  <small>{ago(s.createdAt)} · 查看依据</small>
-                </button>
-              ))}
-              {!data.suggestions.length && <Empty>暂无新的跟进建议</Empty>}
-            </section>
+            {(!data.followups.length || !!data.suggestions.length) && (
+              <section className="panel pad">
+                <div className="heading">
+                  <h2>
+                    <Sparkles />
+                    白龙的建议
+                  </h2>
+                  <button className="textBtn" onClick={() => open({ type: 'notices' })}>
+                    查看全部
+                    <ChevronRight />
+                  </button>
+                </div>
+                {data.suggestions.slice(0, 3).map((s) => (
+                  <button
+                    className="suggestion"
+                    key={s.id}
+                    onClick={() => open({ type: 'issue', id: s.issueId! })}
+                  >
+                    <b>{s.title}</b>
+                    <p>{s.detail}</p>
+                    <small>{ago(s.createdAt)} · 查看依据</small>
+                  </button>
+                ))}
+                {!data.suggestions.length && <Empty>暂无新的跟进建议</Empty>}
+              </section>
+            )}
             <section className="panel pad">
               <div className="heading">
                 <h2>
@@ -506,8 +529,12 @@ export function MemoryPage({ p }: { p?: Project }) {
 export { Runs } from './Runs'
 
 export function ProjectPage({ p }: { p: Project }) {
-  const { data, open, refresh, notify } = useUI()
+  const { data, open, refresh, notify, focusedFollowup } = useUI()
   const [tab, select] = useState('对话')
+  useEffect(() => {
+    if (focusedFollowup && data.followups.some((c) => c.id === focusedFollowup && c.scope === p.id))
+      select('对话')
+  }, [focusedFollowup, p.id])
   const repos = data.repos.filter((r) => r.projectId === p.id)
   const pulls = data.pulls.filter((pr) => repos.some((r) => r.slug === pr.slug))
   const [syncing, setSync] = useState(false)
@@ -533,10 +560,13 @@ export function ProjectPage({ p }: { p: Project }) {
         </button>
       </div>
       {p.description && <p className="muted">{p.description}</p>}
-      <div className="tabs">
-        {['对话', '事项', 'PR 与仓库', '记忆'].map((t) => (
+      <div className="tabs projectTabs">
+        {['对话', '事项', 'PR 与仓库', '记忆', '白龙跟进'].map((t) => (
           <button key={t} className={t === tab ? 'active' : ''} onClick={() => select(t)}>
             {t}
+            {t === '白龙跟进' && data.followupProjects.some((s) => s.projectId === p.id) && (
+              <i className="followupOn" aria-label="已开启" />
+            )}
           </button>
         ))}
       </div>
@@ -546,6 +576,8 @@ export function ProjectPage({ p }: { p: Project }) {
         <Tasks p={p} />
       ) : tab === '记忆' ? (
         <MemoryPage p={p} />
+      ) : tab === '白龙跟进' ? (
+        <FollowupSettings project={p} />
       ) : (
         <>
           <section className="panel pad">
@@ -665,6 +697,18 @@ export function Chat({
       live: busy,
     }
   }
+  const [scrolled, setScrolled] = useState(false)
+  const handoff = useFollowupChat(
+    p.id,
+    log,
+    timeline,
+    attachments,
+    draft,
+    type,
+    busy,
+    !memoDraft && !memo,
+    scrolled,
+  )
   useEffect(() => {
     if (synced) push(null)
   }, [synced])
@@ -681,6 +725,7 @@ export function Chat({
     if (!el || lastTop.current === el.scrollTop) return
     lastTop.current = el.scrollTop
     follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+    setScrolled(!follow.current)
   }
   useLayoutEffect(() => {
     const el = log.current
@@ -691,7 +736,7 @@ export function Chat({
       el.scrollTop = el.scrollHeight
       lastTop.current = el.scrollTop
     }
-  }, [timeline.length, pending, stream, sources, activities, attachments.files])
+  }, [timeline.length, pending, stream, sources, activities, attachments.files, handoff.key])
   async function stop() {
     const controller = turn.current
     if (!controller) return
@@ -699,8 +744,10 @@ export function Chat({
     if (message && turn.current === controller) notify(message)
   }
   async function submit() {
-    if (turn.current || busy || (!draft.trim() && !attachments.files.length)) return
-    const { files, ...request } = attachments.take(draft.trim())
+    if (turn.current || busy || handoff.stale || (!draft.trim() && !attachments.files.length)) return
+    const { files, ...request } = attachments.take(draft.trim(), false, handoff.ref)
+    handoff.clear()
+    setScrolled(false)
     follow.current = true
     lastTop.current = 0
     const { text } = request
@@ -760,7 +807,7 @@ export function Chat({
       attachments.sent()
     } catch (e) {
       if (!controller.signal.aborted) {
-        attachments.restore(type)
+        handoff.restoreDraft()
         notify((e as Error).message)
       }
     } finally {
@@ -768,7 +815,7 @@ export function Chat({
       if (turn.current === controller) {
         if (controller.signal.aborted) {
           express('idle')
-          if (!controller.submitted) attachments.restore(type)
+          if (!controller.submitted) handoff.restoreDraft()
           attachments.sent()
         }
         await refresh().catch(() => notify('暂时无法刷新记录，请刷新页面后核对结果。'))
@@ -807,7 +854,12 @@ export function Chat({
         aria-busy={busy}
         onScroll={trackPosition}
         onClickCapture={(event) => {
-          if (!(event.target as Element).closest('.foldToggle, .chatSteps summary')) return
+          if (
+            !(event.target as Element).closest(
+              '.foldToggle, .chatSteps summary, .followupCard summary, .followupCard [aria-expanded]',
+            )
+          )
+            return
           follow.current = false
           requestAnimationFrame(() => {
             lastTop.current = -1
@@ -823,10 +875,11 @@ export function Chat({
               : '勾选「存为备忘」可直接在本机记录问题。'}
           </div>
         )}
-        {timeline.map((m) => {
+        {timeline.flatMap((m, i) => {
           const issue = data.issues.find((i) => i.sourceId === m.id)
           const memory = data.memories.find((i) => i.sourceId === m.id)
-          return (
+          return [
+            handoff.at(i),
             <div key={localKeys[m.id] || m.id} className={'bubble ' + m.role}>
               {m.role === 'assistant' ? (
                 <>
@@ -857,9 +910,10 @@ export function Chat({
                   <ChevronRight size={14} />
                 </button>
               )}
-            </div>
-          )
+            </div>,
+          ]
         })}
+        {handoff.at(timeline.length)}
       </div>
       <div className="composer">
         {credential && (
@@ -870,18 +924,19 @@ export function Chat({
             </a>
           </div>
         )}
+        {handoff.marker}
         {attachments.preview}
         <textarea
           {...attachments.textarea(type, submit)}
-          placeholder={attachments.isNote ? '输入备忘内容…' : '给白龙发消息…'}
+          placeholder={handoff.placeholder ?? (attachments.isNote ? '输入备忘内容…' : '给白龙发消息…')}
           aria-label="项目消息"
-          maxLength={10000}
+          maxLength={handoff.maxLength}
           readOnly={busy && !!memoDraft}
         />
         <div className="split">
           <div className="actions">
-            {attachments.picker}
-            {attachments.memoButton}
+            {!handoff.ref?.followupAction && attachments.picker}
+            {!handoff.ref && attachments.memoButton}
             {busy && !memoDraft && (
               <button
                 type="button"
@@ -896,7 +951,7 @@ export function Chat({
             )}
           </div>
           <button
-            disabled={(!draft.trim() && !attachments.files.length) || busy}
+            disabled={handoff.stale || (!draft.trim() && !attachments.files.length) || busy}
             className="send"
             aria-label="发送"
             onClick={submit}

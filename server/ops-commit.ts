@@ -8,7 +8,7 @@ import { verifyCommitBase } from './commit-base.ts'
 import { checkRepoPatch, RepoCheckError } from './repo-safety.ts'
 import { invalid } from './ext-policy.ts'
 import { item, unchanged, version } from './ops-guard.ts'
-import type { OpContext, OpTool } from './ops-types.ts'
+import type { OpContext, OpTool, ReadScope } from './ops-types.ts'
 import {
   readRepoText,
   repoChanges,
@@ -49,7 +49,7 @@ const author = [
   'commit.gpgSign=false',
 ]
 
-async function preview(c: OpContext, a: z.infer<typeof schema>) {
+async function inspect(c: ReadScope, a: { repoId: string; runId?: string }) {
   const target = await repoTarget(c, { repoId: a.repoId })
   if (!target.branch) invalid('绑定仓库处于分离 HEAD，请先切换到目标分支。')
   const busy = [
@@ -78,6 +78,36 @@ async function preview(c: OpContext, a: z.infer<typeof schema>) {
       throw new RepoCheckError('任务差异为空或验收后发生了变化，请重新核对。')
   }
   const changes = a.runId ? await repoChanges(source.root) : local
+  return { target, source, run, changes }
+}
+
+// Use the exact same repository, detached worktree and accepted-diff checks
+// as the user-initiated preview. The existence of a worktree proves nothing.
+export async function remainingIntegration(c: ReadScope, repoId: string, runId: string) {
+  const { target, source, run, changes } = await inspect(c, { repoId, runId })
+  if (!run || !changes.length || changes.length > 500) return
+  const paths = changes.map((line) => line.slice(3))
+  if (changes.some((line, i) => !/^( M|\?\?) /.test(line) || !safeRepoPath(paths[i]))) return
+  checkRepoPatch(run.diff)
+  const previous =
+    source.revision === target.revision
+      ? new Set<string>()
+      : await verifyCommitBase(c, run, target, source, [])
+  if ([...previous].some((path) => !paths.includes(path))) return
+  const remaining = paths.filter((path) => !previous.has(path))
+  for (const path of remaining) await readRepoText(source.root, path)
+  unchanged(await repoTarget(c, { repoId }), version(target))
+  return {
+    branch: target.branch,
+    revision: target.revision,
+    binding: version(target),
+    paths: remaining,
+    integrated: previous.size,
+  }
+}
+
+async function preview(c: OpContext, a: z.infer<typeof schema>) {
+  const { target, source, run, changes } = await inspect(c, a)
   const paths = [...new Set(a.paths)]
   const files = []
   for (const path of paths) {

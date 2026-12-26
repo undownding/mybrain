@@ -9,7 +9,7 @@ import { worktree } from './agent-git.ts'
 import { discoverGit } from './discovery-git.ts'
 import { invalid } from './ext-policy.ts'
 import { item, key } from './ops-guard.ts'
-import type { OpContext, OpTool } from './ops-types.ts'
+import type { OpTool, ReadScope } from './ops-types.ts'
 
 export { checkText, safeRepoPath }
 export const targetFields = { repoId: key, runId: key.optional() }
@@ -99,7 +99,7 @@ export async function repoChanges(root: string) {
   return changes.split('\0').filter(Boolean)
 }
 
-export async function repoTarget(c: OpContext, a: { repoId: string; runId?: string }) {
+export async function repoTarget(c: ReadScope, a: { repoId: string; runId?: string }) {
   const repo = item(c, 'repos', a.repoId)
   if (
     !isAbsolute(repo.path) ||

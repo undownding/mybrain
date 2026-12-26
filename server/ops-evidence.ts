@@ -1,12 +1,12 @@
 import { z } from 'zod'
-import { all, one, secret, tx } from './db.ts'
+import { all, one, tx } from './db.ts'
 import type { OpContext, OpTool } from './ops-types.ts'
 import { item, key, offset, project, projectScope, query, unchanged, version } from './ops-guard.ts'
 import { invalid } from './ext-policy.ts'
 import { repoSchema, removeRepo, saveRepo } from './workspace-actions.ts'
 import { previewDiscovery, importDiscovery } from './discovery.ts'
 import { discoverGit } from './discovery-git.ts'
-import { asPull, ghPage, ghStatus, repoPattern } from './evidence-github.ts'
+import { readPull, repoPattern } from './evidence-github.ts'
 import { sync, manualDream } from './evidence.ts'
 import { workReview } from './work-review.ts'
 import { ActivityLog } from './chat-activity.ts'
@@ -22,33 +22,13 @@ async function pull(c: OpContext, repoId: string, n: number) {
   const repo = item(c, 'repos', repoId)
   const slug = repo.slug
   checkSlug(slug)
-  let result: unknown, credential: string | undefined
+  let result: unknown
   try {
-    let data: any
-    if ((await ghStatus()) === 'ready') data = (await ghPage(slug, '/' + n)).data
-    else {
-      const token = (credential = secret(c.ctx, 'github'))
-      if (!token) throw Error()
-      const res = await fetch('https://api.github.com/repos/' + slug + '/pulls/' + n, {
-        headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(12000),
-      })
-      if (!res.ok) throw Error()
-      data = await res.json()
-    }
-    const pr = asPull(slug, data)
-    if (
-      pr.number !== n ||
-      (data.base?.repo?.full_name && data.base.repo.full_name.toLowerCase() !== slug.toLowerCase())
-    )
-      throw Error()
+    const pr = await readPull(c.ctx, slug, n)
     result = {
       ...pr,
-      files: undefined,
       body: pr.body.slice(0, 4000),
-      head: data.head?.sha,
-      draft: data.draft,
+      files: undefined,
       checkedAt: Date.now(),
       source: 'github',
     }
@@ -65,7 +45,6 @@ async function pull(c: OpContext, repoId: string, n: number) {
       warning: '实时查询未成功。请检查 GitHub 连接、仓库权限及编号。不能据此断言未完成。',
     }
   }
-  if (credential && secret(c.ctx, 'github') !== credential) invalid('GitHub 连接已变化，请重新查询。')
   unchanged(item(c, 'repos', repoId), version(repo))
   return { data: { repoId, projectId: repo.projectId, number: n, pull: result } }
 }

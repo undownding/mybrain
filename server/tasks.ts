@@ -17,14 +17,29 @@ export function lookup<T>(
   return one<T>(ctx, 'SELECT * FROM ' + table + ' WHERE id=?', id) ?? fail('记录不存在', 404)
 }
 function event(ctx: Space, id: string, kind: string, text: string) {
-  write(
+  return write(
     ctx,
     'INSERT INTO events(runId,kind,text,createdAt) VALUES(?,?,?,?)',
     id,
     kind,
     text.slice(0, 60000),
     Date.now(),
+  ).lastInsertRowid
+}
+export const approvalLifetime = 30 * 60_000
+export function approvalRequest(ctx: Space, runId: string, now = Date.now()) {
+  return (
+    one<{ id: string; description: string; createdAt: number }>(
+      ctx,
+      'SELECT id,description,createdAt FROM approvals WHERE runId=? AND decision IS NULL AND createdAt>?',
+      runId,
+      now - approvalLifetime,
+    ) ?? null
   )
+}
+export function pendingApproval(ctx: Space, runId: string, now = Date.now()) {
+  const request = approvalRequest(ctx, runId, now)
+  return request && { id: request.id, description: request.description }
 }
 export const runTitle = z
   .string()
@@ -64,7 +79,13 @@ export function propose(
     return id
   })
 }
-function status(ctx: Space, run: Run, next: Run['status'], issueStatus?: Issue['status']) {
+function status(
+  ctx: Space,
+  run: Run,
+  next: Run['status'],
+  issueStatus?: Issue['status'],
+  reason: string = next,
+) {
   const now = Date.now()
   if (
     !write(
@@ -79,7 +100,28 @@ function status(ctx: Space, run: Run, next: Run['status'], issueStatus?: Issue['
     fail('任务状态已更新，请刷新', 409)
   if (issueStatus)
     write(ctx, 'UPDATE issues SET status=?,updatedAt=? WHERE id=?', issueStatus, now, run.issueId)
-  event(ctx, run.id, 'status', next)
+  const eventId = event(ctx, run.id, 'status', next)
+  write(ctx, 'DELETE FROM followup_cards WHERE runId=?', run.id)
+  if (issueStatus)
+    write(
+      ctx,
+      "UPDATE suggestions SET state='dismissed' WHERE issueId=? AND kind<>'due' AND state<>'dismissed'",
+      run.issueId,
+    )
+  if (next === 'queued')
+    write(
+      ctx,
+      `DELETE FROM followup_cards WHERE issueId=? AND kind IN ('failed','blocked','interrupted')`,
+      run.issueId,
+    )
+  write(
+    ctx,
+    `INSERT INTO followup_runs(runId,eventId,reason,dirty) VALUES(?,?,?,1)
+    ON CONFLICT(runId) DO UPDATE SET eventId=excluded.eventId,reason=excluded.reason,dirty=1`,
+    run.id,
+    eventId,
+    reason,
+  )
 }
 export function act(ctx: Space, id: string, action: string, followup = '', approvalId = '') {
   return tx(ctx, () => {
@@ -105,27 +147,31 @@ export function act(ctx: Space, id: string, action: string, followup = '', appro
       status(ctx, run, 'accepted', 'done')
       write(ctx, "UPDATE suggestions SET state='dismissed' WHERE issueId=?", run.issueId)
     } else if (action === 'stop' && ['queued', 'running', 'approval'].includes(run.status)) {
-      status(ctx, run, 'interrupted', 'blocked')
+      status(ctx, run, 'interrupted', 'blocked', 'stopped')
       write(ctx, 'UPDATE approvals SET decision=0 WHERE runId=? AND decision IS NULL', id)
     } else if (['allow', 'deny'].includes(action) && run.status === 'approval') {
       if (
         !write(
           ctx,
-          'UPDATE approvals SET decision=? WHERE id=? AND runId=? AND decision IS NULL',
+          'UPDATE approvals SET decision=? WHERE id=? AND runId=? AND decision IS NULL AND createdAt>?',
           Number(action === 'allow'),
           approvalId,
           id,
+          Date.now() - approvalLifetime,
         ).changes
       )
         fail('该审批已过期')
     } else fail('当前任务不支持此操作', 409)
   })
 }
-export async function removeRun(ctx: Space, id: string) {
+export async function removeRun(ctx: Space, id: string, verify?: () => void) {
   const run = lookup<Run>(ctx, 'runs', id)
   if (!['proposed', 'review', 'failed', 'interrupted'].includes(run.status)) fail('请先停止执行')
   if (one(ctx, "SELECT 1 FROM jobs WHERE id=? AND state='running'", id)) fail('工作区仍在使用，请稍后再试')
-  tx(ctx, () => status(ctx, run, 'discarded', run.status === 'proposed' ? undefined : 'todo'))
+  tx(ctx, () => {
+    verify?.()
+    status(ctx, run, 'discarded', run.status === 'proposed' ? undefined : 'todo')
+  })
   try {
     await discard(ctx, lookup<Repo>(ctx, 'repos', run.repoId), run)
   } catch (e) {
@@ -139,18 +185,13 @@ export function details(ctx: Space, id: string, after = 0) {
     run,
     git: taskGit(ctx, id),
     events: all<RunEvent>(ctx, 'SELECT * FROM events WHERE runId=? AND id>? ORDER BY id', id, after),
-    approval:
-      one<{ id: string; description: string }>(
-        ctx,
-        'SELECT id,description FROM approvals WHERE runId=? AND decision IS NULL',
-        id,
-      ) ?? null,
+    approval: pendingApproval(ctx, id),
   }
 }
 export function recover(ctx: Space) {
   tx(ctx, () => {
     for (const run of all<Run>(ctx, "SELECT * FROM runs WHERE status IN ('running','approval')")) {
-      status(ctx, run, 'interrupted', 'blocked')
+      status(ctx, run, 'interrupted', 'blocked', 'recovery')
       event(ctx, run.id, 'warning', 'Worker 意外退出。请先核查工作树与执行记录，再决定是否继续。')
     }
     write(ctx, "UPDATE jobs SET state='interrupted' WHERE state='running'")
@@ -189,28 +230,33 @@ export async function runNext(ctx: Space, runner = execute) {
         ),
       approve: async (description) => {
         const key = randomUUID()
-        const deadline = Date.now() + 30 * 60_000
+        const createdAt = Date.now()
+        const deadline = createdAt + approvalLifetime
         tx(ctx, () => {
           if (stopped()) throw Error('任务已中断')
           status(ctx, lookup(ctx, 'runs', id), 'approval')
-          write(ctx, 'INSERT INTO approvals VALUES(?,?,?,NULL,?)', key, id, description, Date.now())
+          write(ctx, 'INSERT INTO approvals VALUES(?,?,?,NULL,?)', key, id, description, createdAt)
           event(ctx, id, 'approval', description)
         })
         while (!ctrl.signal.aborted) {
           await sleep(400)
-          if (Date.now() > deadline) {
-            ctrl.abort()
-            return false
-          }
           const data = one<{ decision: number | null }>(
             ctx,
             'SELECT decision FROM approvals WHERE id=?',
             key,
           )
           if (data?.decision != null && !stopped()) {
-            status(ctx, lookup(ctx, 'runs', id), 'running')
-            event(ctx, id, 'approval', data.decision ? '已允许一次' : '已拒绝')
-            return !!data.decision
+            return tx(ctx, () => {
+              const current = lookup<Run>(ctx, 'runs', id)
+              if (current.status !== 'approval') return false
+              status(ctx, current, 'running')
+              event(ctx, id, 'approval', data.decision ? '已允许一次' : '已拒绝')
+              return !!data.decision
+            })
+          }
+          if (Date.now() >= deadline) {
+            ctrl.abort()
+            return false
           }
         }
         return false
@@ -221,7 +267,7 @@ export async function runNext(ctx: Space, runner = execute) {
       const current = lookup<Run>(ctx, 'runs', id)
       if (current.status === 'interrupted') return
       if (result.blocked) {
-        status(ctx, current, 'failed', 'blocked')
+        status(ctx, current, 'failed', 'blocked', 'blocked')
         event(ctx, id, 'warning', '任务受阻，已保留工作树。解除阻塞后可继续原任务。')
       } else status(ctx, current, 'review', 'review')
     })

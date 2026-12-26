@@ -2,7 +2,7 @@
 
 ## 首次连接
 
-在运行 MyBrain 的电脑上用浏览器打开[设置 → 连接与权限](http://localhost:4317/#settings/connection)。白龙对话和 AI 夜间整理在所有分组共用一次 ChatGPT 订阅授权。Codex 派工使用[本机 Codex 登录](#授权和验收任务)。Passkey 仅用来登录 MyBrain。
+在运行 MyBrain 的电脑上用浏览器打开[设置 → 连接与权限](http://localhost:4317/#settings/connection)。白龙对话、AI 夜间整理和按项目开启的[主动发现](bailong-proactive.md#使用与验收)在所有分组共用一次 ChatGPT 订阅授权。Codex 派工使用[本机 Codex 登录](#授权和验收任务)。Passkey 仅用来登录 MyBrain。
 
 1. 点击「Continue with ChatGPT」，在 OpenAI 页面选择账号并同意授权。
 2. 浏览器自动返回工作台。工作台验证身份和权限、保存本机凭据后才显示「已连接 ChatGPT」。请勿分享授权链接或回调地址。
@@ -24,26 +24,28 @@
 
 每条用户请求最多调用 25 次工具。并行调用逐个计数，调整表情和网页搜索也计入额度。用完后白龙只能根据已有结果总结。下一条请求重新计数，待确认的操作仍须点击卡片确认。
 
+回复[白龙跟进卡片](bailong-proactive.md#使用与验收)时，项目、事项和执行记录以所选卡片为准。在「今日」引用卡片后，单次提醒也限定在相应项目。要操作整个工作台，可以取消引用后再发消息。后台主动发现只核对获准的文字证据，不能使用对话工具或网页搜索。
+
 今日和项目对话按需使用当前模型的原生 `web_search`。白龙先从本轮用户正文中选取简短的公开关键词。服务端检查原文和常见敏感格式，再通过独立请求要求模型搜索一次，不附加工作台简报、历史、附件或工具结果。若同一响应包含多次原生搜索，服务端按调用 ID 分别计数，超出额度就中止读取并丢弃该次结果。过滤无法判断所有词语的保密性，请勿提供不宜公开的搜索词。网页内容只作不可信资料，不能授予操作权限。来源列表来自成功搜索返回的网址引用或查阅记录，随回复保存。搜索失败时不切换到其他服务。
 
 下表列出 `mybrain` 下的工具，用户无需输入函数名。左侧操作可直接查询，右侧操作会在当前对话显示卡片。设置、项目、任务和资料都有独立的权限检查。
 
-| 场景                                              | 查询或核查                                                  | 需要在对话里确认                                            |
-| ------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------- |
-| 项目和分组                                        | `list_projects`                                             | `create_project`、`update_project`、`group_projects`        |
-| 公开网页                                          | `web_search`                                                |                                                             |
-| 仓库和自动发现                                    | `discover_projects`                                         | `import_projects`、`bind_repo`、`unbind_repo`               |
+| 场景                                              | 查询或核查                                                  | 需要在对话里确认                                                               |
+| ------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| 项目和分组                                        | `list_projects`                                             | `create_project`、`update_project`、`group_projects`                           |
+| 公开网页                                          | `web_search`                                                |                                                                                |
+| 仓库和自动发现                                    | `discover_projects`                                         | `import_projects`、`bind_repo`、`unbind_repo`                                  |
 | [本地仓库工具](#本地仓库工具)                     | `list_files`、`read_file`、`bash`                           | `write_file`、`write_files`、`switch_branch`、`commit_changes`、`push_changes` |
-| 事项、看板和晨报建议                              | `list_issues`、`list_suggestions`                           | `create_issue`、`update_issue`、`dismiss_suggestion`        |
-| 记忆和来源                                        | `search_memories`、`get_memory`                             | `update_memory`、`forget_memory`、`manual_dream`            |
-| 进度和 GitHub 证据                                | `review_work`、`list_pulls`、`get_pull_request`、`sync_prs` | 更改关联 PR 使用 `update_issue`                             |
-| 单次提醒                                          | `list_reminders`                                            | `create_reminder`、`reschedule_reminder`、`cancel_reminder` |
-| 已分享附件                                        | `list_attachments`、`read_attachment`                       | 附件随任务转交时核对 `dispatch_task` 的资料清单             |
-| Codex 派工、审批和验收                            | `list_runs`、`get_run`                                      | `dispatch_task`、`run_action`                               |
-| [本机 MyBrain 部署](self-deploy.md)               | `get_self_deployment`                                       | `rebuild_and_deploy_self`                                   |
-| [设置与版本](extensions.md#设置和撤销)            | `get_settings`                                              | `update_settings`、`review_settings`、`revert_settings`     |
-| [Skills 和 MCP](extensions.md#添加-skills-和-mcp) | `list_extensions`、`read_skill`                             | `update_access`、`call_mcp`                                 |
-| [相簿和生图](extensions.md#图片与费用)            | `list_album`                                                | `save_image`、`generate_image`、`delete_image`              |
+| 事项、看板和晨报建议                              | `list_issues`、`list_suggestions`                           | `create_issue`、`update_issue`、`dismiss_suggestion`                           |
+| 记忆和来源                                        | `search_memories`、`get_memory`                             | `update_memory`、`forget_memory`、`manual_dream`                               |
+| 进度和 GitHub 证据                                | `review_work`、`list_pulls`、`get_pull_request`、`sync_prs` | 更改关联 PR 使用 `update_issue`                                                |
+| 单次提醒                                          | `list_reminders`                                            | `create_reminder`、`reschedule_reminder`、`cancel_reminder`                    |
+| 已分享附件                                        | `list_attachments`、`read_attachment`                       | 附件随任务转交时核对 `dispatch_task` 的资料清单                                |
+| Codex 派工、审批和验收                            | `list_runs`、`get_run`                                      | `dispatch_task`、`run_action`                                                  |
+| [本机 MyBrain 部署](self-deploy.md)               | `get_self_deployment`                                       | `rebuild_and_deploy_self`                                                      |
+| [设置与版本](extensions.md#设置和撤销)            | `get_settings`                                              | `update_settings`、`review_settings`、`revert_settings`                        |
+| [Skills 和 MCP](extensions.md#添加-skills-和-mcp) | `list_extensions`、`read_skill`                             | `update_access`、`call_mcp`                                                    |
+| [相簿和生图](extensions.md#图片与费用)            | `list_album`                                                | `save_image`、`generate_image`、`delete_image`                                 |
 
 创建项目、发现和导入仓库、跨项目分组及全局 Dream 请在今日对话进行。更改晨报、时区等基本设置会影响整个工作台。项目对话中只能调整本项目的 Skill 和 MCP 授权。
 

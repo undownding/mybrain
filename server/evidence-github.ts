@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import type { Pull } from './contracts.ts'
+import type { Pull, Space } from './contracts.ts'
+import { secret } from './db.ts'
 
 export const DAY = 86_400_000
 export const WEEK = 7 * DAY
@@ -136,6 +137,10 @@ export function asPull(slug: string, data: any): Snapshot {
     !Number.isFinite(Date.parse(data.updated_at)) ||
     typeof data.title !== 'string' ||
     (data.body != null && typeof data.body !== 'string') ||
+    (data.base?.repo?.full_name != null &&
+      (typeof data.base.repo.full_name !== 'string' ||
+        data.base.repo.full_name.toLowerCase() !== slug.toLowerCase())) ||
+    (data.state === 'open' && data.merged_at != null) ||
     (data.state === 'closed' && data.merged_at !== null && !Number.isFinite(Date.parse(data.merged_at)))
   )
     throw new Error('GitHub 的 PR 数据不完整')
@@ -150,6 +155,42 @@ export function asPull(slug: string, data: any): Snapshot {
     branch: typeof data.head?.ref === 'string' ? data.head.ref : '',
     files: [],
   }
+}
+
+// Single verified read shared by the conversation tool and active watches.
+// Callers decide whether a stale local snapshot may be shown to the user.
+export async function readPull(ctx: Space, slug: string, n: number, fetcher?: Fetcher) {
+  if (
+    !repoPattern.test(slug) ||
+    ['.', '..'].includes(slug.split('/')[1]) ||
+    !Number.isSafeInteger(n) ||
+    n < 1
+  )
+    throw Error('仓库或编号无效')
+  let data: any
+  if (!fetcher && (await ghStatus()) === 'ready') data = (await ghPage(slug, '/' + n)).data
+  else {
+    const token = secret(ctx, 'github')
+    if (!token) throw Error('未连接 GitHub')
+    const res = await (fetcher ?? fetch)('https://api.github.com/repos/' + slug + '/pulls/' + n, {
+      headers: {
+        Authorization: 'Bearer ' + token,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': apiVersion,
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+    })
+    if (!res.ok) {
+      await res.body?.cancel()
+      throw Error('GitHub 返回 HTTP ' + res.status)
+    }
+    data = await res.json()
+    if (secret(ctx, 'github') !== token) throw Error('GitHub 授权已变化')
+  }
+  const pr = asPull(slug, data)
+  if (pr.number !== n) throw Error('PR 编号不一致')
+  return { ...pr, head: data.head?.sha, draft: data.draft }
 }
 
 /**

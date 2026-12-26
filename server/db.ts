@@ -5,6 +5,7 @@ import { resolve, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Settings, Scope, Space } from './contracts.ts'
 import { recordTitle } from './record-title.ts'
+import { initializeFollowups } from './followup-schema.ts'
 export const rootDir = resolve(process.env.MYBRAIN_HOME || '.mybrain')
 export const defaults: Settings = {
   timezone: 'Asia/Shanghai',
@@ -29,6 +30,14 @@ export function atomic(path: string, data: string | Buffer) {
   writeFileSync(temp, data, { mode: 0o600, flag: 'wx', flush: true })
   renameSync(temp, path)
 }
+export function todayExpiration(ctx: Space) {
+  const last = one<{ role: string; createdAt: number }>(
+    ctx,
+    "SELECT role,createdAt FROM today_messages WHERE role<>'assistant' OR replyTo IS NOT NULL ORDER BY id DESC LIMIT 1",
+  )
+  return last && last.role !== 'system' ? last.createdAt + 24 * 60 * 60_000 : null
+}
+
 export function initializeToday(ctx: Space) {
   // Separate from project messages: no synthetic project and no accidental Dream ingestion.
   ctx.db.exec(`
@@ -124,6 +133,7 @@ export function openSpace(scope: Scope, root = rootDir): Space {
     backfillRunTitles(ctx)
   })
   initializeToday(ctx)
+  initializeFollowups(ctx)
   // Keep payloads out of message rows, history and the model's text-only
   // paths. The encrypted SQLite snapshot and cascading deletes cover both.
   db.exec(`CREATE TABLE IF NOT EXISTS chat_attachments (
@@ -190,4 +200,5 @@ export function secret(ctx: Space, name: string) {
 }
 export function setSecret(ctx: Space, name: string, value: string) {
   atomic(secretPath(ctx, name), value)
+  if (name === 'github' && !value) write(ctx, 'DELETE FROM followup_pulls')
 }

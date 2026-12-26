@@ -5,7 +5,7 @@ import { MarkdownReply } from './ChatReply'
 import { GitFields, gitSelection } from './GitFields'
 import { PullLink } from './IssueReview'
 import { ProjectFilter, RecordSearch } from './RecordFilters'
-import { Empty, ago, date, runStates, useUI } from './common'
+import { Empty, ago, date, runStates, useUI, type Popup } from './common'
 import { splitDiff } from './run-diff'
 import { api, url } from './ui'
 import './runs.css'
@@ -285,7 +285,7 @@ function ContextInfo({ result, repo, expanded }: { result: Detail; repo?: string
 
 type View = 'result' | 'diff' | 'log'
 
-export function RunModal({ id }: { id: string }) {
+export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup, 'showDiff' | 'handoff'>) {
   const selection = useRef<HTMLFormElement>(null)
   const contents = useRef<HTMLDivElement>(null)
   const { data, refresh, notify, express } = useUI()
@@ -293,6 +293,8 @@ export function RunModal({ id }: { id: string }) {
   const [error, setError] = useState('')
   const [busy, work] = useState(false)
   const [followup, type] = useState('')
+  const [origin, bind] = useState(handoff)
+  const expired = origin && !data.followups.some((f) => f.id === origin.id && f.version === origin.version)
   const [view, selectView] = useState<View>()
   const [editing, setEditing] = useState(false)
   const files = useMemo(() => splitDiff(result?.run.diff || ''), [result?.run.diff])
@@ -331,7 +333,7 @@ export function RunModal({ id }: { id: string }) {
     }
     return () => events.close()
   }, [live, status, id])
-  const panel = view ?? (live ? 'log' : 'result')
+  const panel = view ?? (live ? 'log' : showDiff && result?.run.diff ? 'diff' : 'result')
   useEffect(() => {
     contents.current?.scrollTo(0, 0)
   }, [panel, status])
@@ -375,11 +377,13 @@ export function RunModal({ id }: { id: string }) {
       await api('/runs/action', {
         id,
         action,
+        handoff: origin,
         approvalId: approval?.id,
         followup: action === 'continue' ? followup : undefined,
         ...refs,
         digest,
       })
+      bind(undefined)
       await Promise.all([load(), refresh()])
       type('')
       setEditing(false)
@@ -387,17 +391,23 @@ export function RunModal({ id }: { id: string }) {
       if (action === 'accept') express('celebrate')
     } catch (e) {
       notify((e as Error).message)
+      if (origin) await refresh().catch(() => {})
     } finally {
       work(false)
     }
   }
   const btn = (action: string, label: string, primary = false) => (
-    <button className={'btn' + (primary ? ' primary' : '')} disabled={busy} onClick={() => act(action)}>
+    <button
+      className={'btn' + (primary ? ' primary' : '')}
+      disabled={busy || expired}
+      onClick={() => act(action)}
+    >
       {label}
     </button>
   )
   return (
     <div className="runModal">
+      {expired && <p role="status">这轮跟进已变化或已处理。请关闭后从最新记录重新打开。</p>}
       <div className="runHeading">
         <RunState status={run.status} />
         <h3 className="grow" title={run.title}>

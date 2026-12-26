@@ -6,6 +6,7 @@ import { chatStream, type ChatFrame } from './chat-stream'
 import { chatScroll } from './chat-scroll'
 import { chatRequest } from './chat-request'
 import { ChatOperations } from './ChatOperations'
+import { useFollowupChat } from './Followups'
 import {
   encodeAttachments,
   LocalAttachments,
@@ -225,6 +226,17 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
           { id: -2, role: 'assistant', ...reply, activities, sources },
         ]
       : messages
+  const handoff = useFollowupChat(
+    'today',
+    log,
+    timeline,
+    attachments,
+    draft,
+    type,
+    !!pending,
+    !!history,
+    scrolled,
+  )
 
   // Only one fetch updates the timeline at a time. Prepending
   // history preserves the current viewport instead of jumping to the bottom.
@@ -292,7 +304,7 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
     // before the next frame could mistake it for scrolling up by hand.
     viewport.current?.sync(anchor.current, !!pending)
     anchor.current = null
-  }, [history, pending, reply, activities, sources])
+  }, [history, pending, reply, activities, sources, handoff.key])
 
   async function stop() {
     const controller = turn.current
@@ -306,8 +318,9 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
     if (turn.current || pending) return
     const text = resetButton ? '/reset' : draft.trim()
     const reset = resetButton || (!attachments.isNote && text.toLowerCase() === '/reset')
-    if (!text && !attachments.files.length) return
-    const { files, ...request } = attachments.take(text, reset)
+    if ((!text && !attachments.files.length) || (!reset && handoff.stale)) return
+    const { files, ...request } = attachments.take(text, reset, handoff.ref)
+    handoff.clear()
     read.current?.abort()
     paging(false)
     const controller = (turn.current = chatRequest(request.requestId))
@@ -370,13 +383,13 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
       if (signal.aborted) return
       setCredential((e as { code?: string }).code === 'credential')
       report((e as Error).message)
-      if (!reset) attachments.restore(type)
+      if (!reset) handoff.restoreDraft()
     } finally {
       output.stop()
       if (turn.current === controller) {
         if (signal.aborted) {
           express('idle')
-          if (!controller.submitted && !reset) attachments.restore(type)
+          if (!controller.submitted && !reset) handoff.restoreDraft()
           attachments.sent()
           void refresh().catch(() => notify('暂时无法刷新工作台，请稍后重试。'))
         }
@@ -409,7 +422,11 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
         tabIndex={0}
         onClickCapture={(e) => {
           // Leave the reader at the top of the content they just revealed.
-          if ((e.target as Element).closest('.foldToggle, .chatSteps summary'))
+          if (
+            (e.target as Element).closest(
+              '.foldToggle, .chatSteps summary, .followupCard summary, .followupCard [aria-expanded]',
+            )
+          )
             viewport.current?.pauseForCard()
         }}
       >
@@ -464,15 +481,17 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
               )}
             </div>
           )}
-          {timeline.map((m, i) => (
+          {timeline.flatMap((m, i) => [
+            handoff.at(i),
             <TodayBubble
               key={m.id < 0 ? pending!.key + m.role : localKeys[m.id] || m.id}
               m={m}
               previous={messages[i - 1]}
               files={m.id === -1 ? pending?.files : undefined}
               syncHistory={syncHistory}
-            />
-          ))}
+            />,
+          ])}
+          {handoff.at(timeline.length)}
           {expired && !pending && (
             <div className="today-chat-boundary">已闲置 24 小时，下一条消息将开始新的上下文</div>
           )}
@@ -505,17 +524,20 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
           </div>
         )}
         <div className="today-chat-compose">
+          {handoff.marker}
           {attachments.preview}
           <textarea
             {...attachments.textarea(type, submit)}
             aria-label="今日消息"
-            placeholder={attachments.isNote ? '写下项目名和备忘内容…' : '给白龙发消息…'}
+            placeholder={
+              handoff.placeholder ?? (attachments.isNote ? '写下项目名和备忘内容…' : '给白龙发消息…')
+            }
             rows={1}
-            maxLength={10000}
+            maxLength={handoff.maxLength}
           />
           <div className="composerActions">
-            {attachments.picker}
-            {attachments.memoButton}
+            {!handoff.ref?.followupAction && attachments.picker}
+            {!handoff.ref && attachments.memoButton}
             <div
               className="modelName"
               title={
@@ -561,7 +583,7 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
               type="button"
               className="send"
               aria-label="发送今日消息"
-              disabled={!!pending || (!draft.trim() && !attachments.files.length)}
+              disabled={!!pending || handoff.stale || (!draft.trim() && !attachments.files.length)}
               onClick={() => submit()}
             >
               <ArrowUp size={21} />

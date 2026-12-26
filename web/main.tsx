@@ -22,9 +22,9 @@ import {
   X,
 } from 'lucide-react'
 import { api } from './ui'
-import { Context } from './common'
+import { Context, go } from './common'
 import type { Popup } from './common'
-import type { AppData } from '../server/contracts'
+import type { AppData, Followup } from '../server/contracts'
 import { AlbumPage, SettingsPage } from './Extensions'
 import { Today, Projects, ProjectPage, Tasks, MemoryPage, Runs } from './pages'
 import { Popups } from './popups'
@@ -125,6 +125,14 @@ function App() {
   const [modal, setModal] = useState<Popup | null>(null)
   const [mobile, show] = useState(false)
   const [overview, showOverview] = useState(false)
+  const [focusedFollowup, focus] = useState<string>()
+  function focusFollowup(card?: Followup) {
+    focus(card?.id)
+    if (card) {
+      open(null)
+      go(card.scope === 'today' ? 'today' : 'projects/' + card.projectId)
+    }
+  }
   function open(next: Popup | null) {
     showOverview(false)
     setModal(next)
@@ -147,6 +155,10 @@ function App() {
     const n = ++seq.current
     const result = await api<AppData>('/today')
     if (n === seq.current) {
+      result.followups ??= []
+      result.followedRuns ??= []
+      result.followupProjects ??= []
+      result.followupMuted ??= []
       load(result)
       setState('ready')
     }
@@ -210,10 +222,17 @@ function App() {
       await refresh()
     }
     void initialize().catch(() => setState((s) => (s === 'pair' ? s : 'offline')))
-    const timer = setInterval(() => {
+    const sync = () => {
       if (!document.hidden && state === 'ready') void refresh().catch(() => {})
-    }, 15000)
-    return () => clearInterval(timer)
+    }
+    const timer = setInterval(sync, 15000)
+    window.addEventListener('focus', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
   }, [state === 'ready'])
   useEffect(() => {
     if (route.split('/')[0] !== 'today') return
@@ -258,13 +277,15 @@ function App() {
   const pid = page === 'projects' ? part : undefined
   const project = data.projects.find((p) => p.id === pid)
   const count = data.issues.filter((i) => i.status !== 'done').length
-  const pending = data.runs.filter((r) => ['review', 'approval', 'proposed'].includes(r.status)).length
+  const pending = data.runs.filter(
+    (r) => ['review', 'approval', 'proposed'].includes(r.status) && !data.followedRuns.includes(r.id),
+  ).length
   const titles: Record<string, string> = Object.fromEntries(pages.map(([key, name]) => [key, name]))
   const shared = { data, refresh, notify }
   const groups = Object.groupBy(data.projects, (p) => p.groupName || '未分组')
   const isToday = page === 'today'
   return (
-    <Context.Provider value={{ ...shared, open, save, mood: pet, express }}>
+    <Context.Provider value={{ ...shared, open, save, mood: pet, express, focusedFollowup, focusFollowup }}>
       <div className={'shell' + (collapsed ? ' collapsed' : '') + (mobile ? ' opened' : '')}>
         {mobile && <button className="veil" onClick={() => show(false)} aria-label="关闭导航" />}
         <aside>
@@ -393,7 +414,7 @@ function App() {
               </button>
               <button className="icon bell" aria-label="提醒" onClick={() => open({ type: 'notices' })}>
                 <Bell />
-                {(pending > 0 || data.suggestions.length > 0) && <i />}
+                {(pending > 0 || data.suggestions.length > 0 || data.followups.length > 0) && <i />}
               </button>
               {isToday ? (
                 <button

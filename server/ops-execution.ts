@@ -13,6 +13,10 @@ import { checkRepoPatch, RepoCheckError } from './repo-safety.ts'
 import { repoTarget } from './repo-target.ts'
 import { commit, requestedSteps } from './release-intent.ts'
 
+function rememberOrigin(c: OpContext, runId: string) {
+  write(c.ctx, 'UPDATE followup_runs SET scope=?,owner=? WHERE runId=?', c.scope, String(c.userId), runId)
+}
+
 type Material = {
   id: string
   name: string
@@ -247,6 +251,7 @@ export const executionTools: OpTool[] = [
         for (const f of files)
           write(c.ctx, 'INSERT INTO run_materials VALUES(?,?,?)', runId, f.id, f.digest)
         act(c.ctx, runId, 'confirm')
+        rememberOrigin(c, runId)
         return {
           message: '已加入 Codex 队列，原仓库不会自动合并。',
           runId,
@@ -344,6 +349,7 @@ export const executionTools: OpTool[] = [
       else
         tx(c.ctx, () => {
           act(c.ctx, r.id, a.action, a.followup, a.approvalId)
+          if (a.action === 'confirm' || a.action === 'continue') rememberOrigin(c, r.id)
           saveTaskGit(c.ctx, r.id, git)
         })
       return {

@@ -6,10 +6,11 @@ import { invalid } from './ext-policy.ts'
 import { localHost, localQueue, selfRepository, webRelease } from './self-deploy.ts'
 import { repoTarget, repoChanges } from './repo-target.ts'
 
-function bindings({ ctx, scope }: OpContext) {
+function bindings(c: OpContext) {
+  const scope = c.replyProjectId ?? c.scope
   try {
     return all<{ id: string }>(
-      ctx,
+      c.ctx,
       "SELECT id FROM repos WHERE path=? AND (?='today' OR projectId=?) LIMIT 2",
       selfRepository(),
       scope,
@@ -21,7 +22,7 @@ function bindings({ ctx, scope }: OpContext) {
 }
 
 export function selfScope(c: OpContext) {
-  return c.scope === 'today' || bindings(c).length > 0
+  return (c.scope === 'today' && !c.replyProjectId) || bindings(c).length > 0
 }
 
 async function sourceInfo(c: OpContext) {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Space } from './contracts.ts'
+import type { Space, FollowupRef } from './contracts.ts'
 import { one, write } from './db.ts'
 import { invalid } from './ext-policy.ts'
 
@@ -36,6 +36,7 @@ export function assertNoCredential(text: string) {
 }
 
 export type SendOptions = {
+  followup?: FollowupRef
   mode: 'chat' | 'memo'
   shareAttachments: boolean
   requestId?: string
@@ -44,9 +45,15 @@ export type SendOptions = {
 export function messageText(text: string) {
   return text === '/memo' ? '' : text.startsWith('/memo ') ? text.slice(6).trim() : text
 }
-export function options(v: SendOptions & { text: string }): SendOptions {
+export function options(v: SendOptions & { text: string } & Partial<FollowupRef>): SendOptions {
   const mode = v.mode === 'memo' || v.text === '/memo' || v.text.startsWith('/memo ') ? 'memo' : 'chat'
+  const { followupId, version, followupAction } = v
+  if (followupId || version || followupAction) {
+    if (!followupId || !version || mode !== 'chat' || !v.text.trim() || /^\/(dream|reset)$/i.test(v.text))
+      invalid('请在聊天模式回复有效的跟进。')
+  }
   return {
+    ...(followupId && version && { followup: { followupId, version, followupAction } }),
     mode,
     memoDraft: v.memoDraft,
     requestId: v.requestId,
@@ -73,6 +80,9 @@ export function claim(
         opt.shareAttachments,
         text,
         files.map((f) => f.digest),
+        ...(opt.followup
+          ? [opt.followup.followupId, opt.followup.version, opt.followup.followupAction ?? null]
+          : []),
       ]),
     )
     .digest('hex')

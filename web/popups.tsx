@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ArrowRight, BookOpen, Check, FolderPlus, ListPlus, MessageCircle, Trash2 } from 'lucide-react'
 import { Chat } from './pages'
+import { FollowupLinks } from './Followups'
 import { IssueEditor } from './IssueEditor'
 import { MessageAttachments } from './ChatAttachments'
 import { useUI, go, Modal, date, colors, runStates, Empty, issueKeywords } from './common'
@@ -432,13 +433,18 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
       true,
     )
   }
-  if (type === 'run' && id) return wrap('Codex 任务', <RunModal id={id} />, true)
+  if (type === 'run' && id)
+    return wrap('Codex 任务', <RunModal id={id} showDiff={popup.showDiff} handoff={popup.handoff} />, true)
   if (type === 'notices')
     return wrap(
       '待确认与提醒',
       <>
+        <FollowupLinks />
         {data.runs
-          .filter((r) => ['approval', 'review', 'proposed'].includes(r.status))
+          .filter(
+            (r) =>
+              ['approval', 'review', 'proposed'].includes(r.status) && !data.followedRuns.includes(r.id),
+          )
           .map((r) => (
             <button className="entry" key={r.id} onClick={() => open({ type: 'run', id: r.id })}>
               <b>{runStates[r.status]}</b>
@@ -453,10 +459,12 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
             </div>
           </button>
         ))}
-        {!data.suggestions.length &&
-          !data.runs.some((r) => ['approval', 'review', 'proposed'].includes(r.status)) && (
-            <Empty>暂时没有新提醒</Empty>
-          )}
+        {!data.followups.length &&
+          !data.suggestions.length &&
+          !data.runs.some(
+            (r) =>
+              ['approval', 'review', 'proposed'].includes(r.status) && !data.followedRuns.includes(r.id),
+          ) && <Empty>暂时没有新提醒</Empty>}
       </>,
     )
   const results: { name: string; terms?: string; group: string; click: () => void }[] = [

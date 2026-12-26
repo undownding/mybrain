@@ -8,6 +8,10 @@ import { recover, runNext } from './tasks.ts'
 import { tick } from './evidence.ts'
 import { publishDueReminders, deliverReminderPush } from './ops-reminders.ts'
 import { dailyBackup } from './backup.ts'
+import { publishTaskFollowups } from './followup-tasks.ts'
+import { checkIntegrations } from './followup-integration.ts'
+import { pollFollowupPulls } from './followup-pulls.ts'
+import { reviewFollowups } from './followup-review.ts'
 
 // The abstract socket is automatically released if the worker crashes.
 const lock = createServer((socket) => socket.end())
@@ -30,6 +34,10 @@ lock.listen('\0mybrain-' + createHash('sha256').update(rootDir).digest('hex'), (
     }
   }
   void loop(() => runNext(ctx), 1200, 'Codex')
+  void loop(async () => publishTaskFollowups(ctx), 5000, '任务跟进')
+  void loop(() => checkIntegrations(ctx), 60_000, '验收后核对')
+  void loop(() => pollFollowupPulls(ctx), 60_000, '关注的 PR')
+  void loop(() => reviewFollowups(ctx), 5000, '跟进研判')
   void loop(async () => publishDueReminders(ctx), 5000, '单次提醒')
   void loop(() => deliverReminderPush(ctx), 5000, '单次推送')
   void loop(() => tick(ctx, Date.now()), 60000, '核查')

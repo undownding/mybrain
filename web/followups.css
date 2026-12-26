@@ -1,0 +1,261 @@
+.followupCard {
+  --signal: var(--blue);
+  width: min(100%, 620px);
+  min-width: 0;
+  flex: none;
+  margin: 2px 0 20px;
+  scroll-margin-block: 8px 18px;
+  padding: 14px 17px 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: 5px 16px 16px;
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.followupCard:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.followup-approval,
+.followup-blocked,
+.followup-interrupted,
+.followup-conflict {
+  --signal: var(--amber);
+}
+.followup-failed {
+  --signal: var(--red);
+}
+.followup-review,
+.followup-progress {
+  --signal: var(--green);
+}
+.followupMeta,
+.followupMeta span,
+.followupActions,
+.followupProof summary,
+.followupReply,
+.followupWaiting,
+.followupSettings [role='switch'] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.followupMeta,
+.followupProof,
+.followupReply,
+.followupWaiting {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.followupMeta span,
+.followupMeta time,
+.followupReply b,
+.followupReply svg,
+.followupWaiting svg {
+  flex: none;
+}
+.followupMeta span {
+  color: var(--signal);
+  font-weight: 600;
+}
+.followupMeta b {
+  font-weight: 400;
+  min-width: 0;
+}
+.followupMeta time {
+  margin-left: auto;
+  font-size: 12px;
+}
+.followupCard h3 {
+  font-size: 15px;
+  margin: 7px 0 3px;
+  color: var(--ink);
+}
+.followupCard p {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--secondary);
+}
+.followupProof {
+  margin-top: 6px;
+}
+.followupProof summary {
+  width: fit-content;
+  cursor: pointer;
+  gap: 3px;
+  min-height: 28px;
+}
+.followupProof summary::-webkit-details-marker {
+  display: none;
+}
+.followupProof[open] summary svg {
+  transform: rotate(180deg);
+}
+.followupProof div {
+  padding: 4px 0;
+  color: var(--secondary);
+  white-space: pre-wrap;
+}
+.followupProof strong {
+  display: block;
+  font-weight: 550;
+  color: var(--muted);
+}
+.followupProof a,
+.followupProof summary:hover {
+  color: var(--blue);
+}
+.followupProof a svg {
+  display: inline-block;
+  margin-left: 3px;
+  vertical-align: middle;
+}
+.followupActions {
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 6px;
+}
+.followupActions button {
+  min-height: 32px;
+}
+.followupActions .btn {
+  font-size: 13px;
+  padding: 0 12px;
+}
+.followupActions .textBtn {
+  color: var(--blue);
+}
+.followupActions .icon {
+  margin-left: auto;
+}
+.followupMore {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.followupMore .textBtn {
+  color: var(--secondary);
+}
+.followupReply,
+.followupWaiting {
+  width: 100%;
+  color: var(--blue);
+  padding: 2px 6px 2px 10px;
+  border-radius: 8px;
+  background: var(--wash);
+  margin-bottom: 6px;
+  min-height: 32px;
+  min-width: 0;
+}
+.followupReply span,
+.followupWaiting span {
+  min-width: 0;
+  color: var(--secondary);
+  flex: 1;
+  text-align: left;
+}
+.followupReply.stale,
+.followupWaiting {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+.composer .followupReply ~ textarea {
+  field-sizing: content;
+  line-height: 1.5;
+  max-height: clamp(65px, 100dvh - 560px, 220px);
+  overflow-y: auto;
+}
+.followupLinks .entry {
+  text-align: left;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.followupLinks .entry > svg {
+  flex: none;
+  color: var(--blue);
+}
+.followupLinks .entry small {
+  display: block;
+  margin-top: 3px;
+}
+.followupSettings p {
+  line-height: 1.8;
+  margin: 8px 0;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.followupStatus {
+  margin: 14px 0;
+  padding: 12px 14px;
+  background: var(--wash);
+  border-radius: 10px;
+  line-height: 1.65;
+}
+.followupStatus small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.followupSettings .mutedList {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.followupSettings [role='switch'] {
+  color: var(--muted);
+  gap: 9px;
+  min-height: 36px;
+}
+.followupSettings [role='switch'] i {
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--control-line);
+}
+.followupSettings [role='switch'] i::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border-radius: 50%;
+}
+.followupSettings [aria-checked='true'] i {
+  background: var(--primary);
+}
+.followupSettings [aria-checked='true'] i::before {
+  margin-left: 16px;
+}
+.followupOn {
+  background: var(--green);
+  width: 6px;
+  height: 6px;
+  display: inline-block;
+  border-radius: 50%;
+  vertical-align: middle;
+  margin-left: 5px;
+}
+@media (max-width: 640px) {
+  .followupCard {
+    padding: 11px 12px 10px;
+  }
+  .followupActions {
+    gap: 3px 10px;
+  }
+  .followupActions button {
+    min-height: 36px;
+  }
+  .tabs.projectTabs {
+    gap: 14px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .followupActions .btn {
+    padding: 0 9px;
+  }
+  .followupMeta time {
+    font-size: 11px;
+  }
+}

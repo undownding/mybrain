@@ -6,6 +6,7 @@ import { dream, prepareDream, stableId, type DreamModel } from './evidence-memor
 import { discoverNightly } from './discovery.ts'
 import { importCodexProgress } from './codex-sessions.ts'
 import { deliver } from './evidence-push.ts'
+import { observeSyncedPulls } from './followup-pulls.ts'
 
 export { pushKey, subscribe } from './evidence-push.ts'
 export { recall, forgetDerived } from './evidence-memory.ts'
@@ -141,6 +142,7 @@ async function refresh(ctx: Space, now: number, hooks: Hooks, projectId?: string
         )
       }
       write(ctx, "UPDATE pr_cursors SET lastComplete=?,error='' WHERE slug=?", now, slug)
+      observeSyncedPulls(ctx, slug, result, now, projectId)
     })
   }
 }
@@ -206,7 +208,22 @@ function suggestion(
     : '事项「' + issue.title + '」 · ' + local(issue.createdAt).stamp
   const basic = (kind: string, detail: string) => ({ kind, detail, evidence: origin, relation: '' })
   if (issue.status === 'done' || (issue.snoozeUntil && issue.snoozeUntil > now)) return
-  if (issue.status === 'review') return basic('review', '执行结果等待验收。')
+  // An ignored, paused or already delivered handoff must not come back as
+  // a second notification. A deadline remains an independent user request.
+  const handled = one(
+    ctx,
+    `SELECT 1 FROM followup_cards WHERE issueId=? AND kind<>'integration'
+    UNION ALL SELECT 1 FROM followup_muted WHERE subject='issue:'||?
+    UNION ALL SELECT 1 FROM runs r JOIN followup_runs f ON f.runId=r.id
+      WHERE r.issueId=? AND r.status IN ('interrupted','failed','approval','review')
+        AND (f.reason='stopped' OR EXISTS(SELECT 1 FROM followup_muted WHERE subject='run:'||r.id))
+        AND r.updatedAt=(SELECT max(updatedAt) FROM runs WHERE issueId=r.issueId)`,
+    issue.id,
+    issue.id,
+    issue.id,
+  )
+  if (handled && !(issue.dueAt && issue.dueAt <= now + DAY)) return
+  if (!handled && issue.status === 'review') return basic('review', '执行结果等待验收。')
   if (issue.dueAt && issue.dueAt <= now + DAY)
     return basic('due', '截止时间为 ' + local(issue.dueAt).stamp + '，请确认进度。')
   if (issue.status === 'blocked') return basic('blocked', '该事项已标为阻塞，是否需要协助？')
@@ -243,6 +260,20 @@ function suggestion(
   if (!match)
     return { kind: 'unmatched', detail: '暂未找到对应的修复 PR，今天要跟进吗？', evidence, relation: '' }
   const { pull, reason, decision, strong } = match
+  // A completed check with no gap deliberately produced no card. Suppress
+  // this one PR's generic "merged" notice, not every other kind of reminder.
+  if (
+    pull.state === 'merged' &&
+    one(
+      ctx,
+      `SELECT 1 FROM followup_checks c JOIN followup_pulls f ON f.id=c.pullId
+    WHERE f.issueId=? AND f.slug=? COLLATE NOCASE AND f.number=?`,
+      issue.id,
+      pull.slug,
+      pull.number,
+    )
+  )
+    return
   evidence += '\n' + reason + ' · ' + pull.slug + '#' + pull.number + ' ' + pull.title + ' · ' + pull.url
   const relation = [pull.url, pull.state, pull.updatedAt, decision].join('|')
   if (decision)

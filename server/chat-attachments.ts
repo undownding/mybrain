@@ -34,6 +34,9 @@ const upload = z
   .strict()
 
 export const chatFields = {
+  followupId: z.string().uuid().optional(),
+  version: z.string().length(64).optional(),
+  followupAction: z.enum(['continue', 'integrate', 'retest']).optional(),
   mode: z.enum(['chat', 'memo']).default('chat'),
   shareAttachments: z.boolean().default(false),
   requestId: z.string().uuid().optional(),

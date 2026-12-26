@@ -3,7 +3,7 @@ import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent } from 'reac
 import { createPortal } from 'react-dom'
 import { Check, Download, FileText, NotebookPen, Paperclip, X } from 'lucide-react'
 import { maxAttachmentBytes, maxAttachments } from '../server/chat-limits'
-import type { ChatAttachment } from '../server/contracts'
+import type { ChatAttachment, FollowupRef } from '../server/contracts'
 import { url } from './ui'
 import './attachments.css'
 
@@ -54,7 +54,7 @@ export function requestId() {
   ).join('')
 }
 
-type DraftRequest = {
+type DraftRequest = Partial<FollowupRef> & {
   requestId: string
   mode: 'chat' | 'memo'
   shareAttachments: boolean
@@ -172,7 +172,7 @@ export function useChatAttachments(
         },
       }
     },
-    take(text: string, reset = false): DraftRequest {
+    take(text: string, reset = false, reply?: FollowupRef): DraftRequest {
       // A context reset never carries a draft or its attachments.
       if (reset) {
         retry.current = null
@@ -183,12 +183,15 @@ export function useChatAttachments(
       const same =
         previous?.text === text &&
         previous.mode === mode &&
+        previous.followupId === reply?.followupId &&
+        previous.version === reply?.version &&
+        previous.followupAction === reply?.followupAction &&
         previous.shareAttachments === shareAttachments &&
         previous.files.length === files.length &&
         previous.files.every((f, i) => f === files[i])
       const request: DraftRequest = same
         ? previous
-        : { text, files, requestId: requestId(), mode, shareAttachments }
+        : { text, files, requestId: requestId(), mode, shareAttachments, ...reply }
       retry.current = request
       report('')
       // A new draft must never inherit a previous write or share.
@@ -204,11 +207,12 @@ export function useChatAttachments(
     restore(type: (value: string) => void) {
       // Restore the submitted snapshot only if the new draft was untouched.
       // Even typing and deleting everything is a deliberate edit.
-      if (edited.current) return
+      if (edited.current) return false
       type(draft)
       setFiles(files)
       setNote(isNote)
       setShare(shareAttachments)
+      return true
     },
     memoButton: (
       <button

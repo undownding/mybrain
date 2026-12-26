@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Run } from './contracts.ts'
 import { all } from './db.ts'
 import { version } from './ops-guard.ts'
-import type { OpContext } from './ops-types.ts'
+import type { ReadScope } from './ops-types.ts'
 import { RepoCheckError } from './repo-safety.ts'
 import { readRepoText, repoGit, type repoTarget, safeRepoPath } from './repo-target.ts'
 
@@ -13,7 +13,7 @@ type Target = Awaited<ReturnType<typeof repoTarget>>
 // The detached checkout stays on its original base after each integration.
 // Only earlier, confirmed batches of this very task may bridge the gap.
 export async function verifyCommitBase(
-  c: OpContext,
+  c: ReadScope,
   run: Run,
   target: Target,
   source: Target,
@@ -108,4 +108,5 @@ export async function verifyCommitBase(
   } finally {
     await unlink(index).catch(() => {})
   }
+  return previous
 }

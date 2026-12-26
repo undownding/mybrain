@@ -152,6 +152,41 @@ export type Run = {
   updatedAt: number
 }
 export type RunEvent = { id: number; runId: string; kind: string; text: string; createdAt: number }
+export type FollowupKind =
+  | 'approval'
+  | 'blocked'
+  | 'failed'
+  | 'interrupted'
+  | 'review'
+  | 'merged'
+  | 'progress'
+  | 'integration'
+  | 'conflict'
+export type Followup = {
+  id: string
+  version: string
+  projectId: string
+  scope: string
+  kind: FollowupKind
+  title: string
+  text: string
+  evidence: { label: string; text: string; url?: string }[]
+  memoryId?: string
+  issueId?: string
+  runId?: string
+  repoId?: string
+  approvalId?: string
+  expiresAt?: number
+  paths?: string[]
+  hasDiff?: boolean
+  retest?: string[]
+  createdAt: number
+}
+export type FollowupRef = {
+  followupId: string
+  version: string
+  followupAction?: 'continue' | 'integrate' | 'retest'
+}
 export type AgentRequest = {
   ctx: Space
   repo: Repo
@@ -162,6 +197,10 @@ export type AgentRequest = {
   approve: (description: string) => Promise<boolean>
 }
 export type AppData = {
+  followups: Followup[]
+  followedRuns: string[]
+  followupProjects: { projectId: string; watching: number; retrying: number; checkedAt: number }[]
+  followupMuted: { projectId: string; subject: string; title: string }[]
   projects: Project[]
   repos: Repo[]
   messages: Message[]
