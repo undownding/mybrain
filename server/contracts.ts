@@ -111,6 +111,13 @@ export type Settings = {
   imageBudget: number
   model: string
 }
+export type TaskGit = {
+  baseRef: string
+  baseSha: string
+  compareRef: string | null
+  compareSha: string | null
+  switchFrom: string | null
+}
 export type Run = {
   id: string
   issueId: string

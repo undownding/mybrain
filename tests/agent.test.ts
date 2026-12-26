@@ -21,7 +21,9 @@ import { SignJWT, generateKeyPair, exportJWK } from 'jose'
 import { chat, connected, discard, execute } from '../server/agent.ts'
 import { codexTurn } from '../server/agent-codex.ts'
 import { beginLogin, logout, accessToken } from '../server/agent-auth.ts'
-import { defaults, openSpace } from '../server/db.ts'
+import { defaults, openSpace, write } from '../server/db.ts'
+import { previewGit } from '../server/task-git.ts'
+import { propose } from '../server/tasks.ts'
 import type { AgentRequest, Repo, Run, Space } from '../server/contracts.ts'
 import type { Activity } from '../server/chat-activity.ts'
 
@@ -601,11 +603,13 @@ if(process.argv[2]==='sandbox')process.exit(process.env.ACCESS_TOKEN ? 1 : 0)
 const fs=require('node:fs'), lines=require('node:readline').createInterface({input:process.stdin})
 const send=msg=>console.log(JSON.stringify(msg))
 const threadId='thread',turnId='turn'
+let resumed=false
 lines.on('line',line=>{
   const {id,method,result,params}=JSON.parse(line)
   if(method==='initialize')send({id,result:{}})
   if(method==='thread/start'||method==='thread/resume') {
-    if (fs.existsSync('new.txt') !== (method==='thread/resume'))process.exit(2)
+    resumed=method==='thread/resume'
+    if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
     send({id,result:{thread:{id:threadId},cwd:process.cwd(),modelProvider:params.modelProvider,
       approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:'mybrain'},
       sandbox:{type:'workspaceWrite',networkAccess:false}}})
@@ -617,7 +621,11 @@ lines.on('line',line=>{
   if(id===55 && result.permissions.network.enabled){
     fs.writeFileSync('new.txt','new file')
     fs.writeFileSync('tracked.txt','after')
-    send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',text:'done '+process.env.ACCESS_TOKEN}}})
+    const record=item=>send({method:'item/completed',params:{threadId,turnId,item}})
+    record({type:'commandExecution',command:'git status',exitCode:1})
+    record({type:'agentMessage',phase:'commentary',text:'检查代码中'})
+    const text=resumed?'任务受阻\\n还需权限。':'done '+process.env.ACCESS_TOKEN
+    record({type:'agentMessage',phase:'final_answer',text})
     send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}})
   }
 })
@@ -628,6 +636,7 @@ lines.on('line',line=>{
   const req = agentRequest()
   const response = await execute(req)
   expect(response.summary).toBe('done [redacted]')
+  expect(response.blocked).toBeFalsy()
   expect(response.diff).toContain('+new file')
   expect(response.diff).toContain('+after')
   expect(req.approve).toHaveBeenCalledTimes(1)
@@ -644,11 +653,17 @@ lines.on('line',line=>{
   expect(permissions()[cli]).toBe('read')
   expect(permissions()[launcher]).toBeUndefined()
   expect(permissions()[root]).toBeUndefined()
+  expect(permissions()[join(repo.path, '.git')]).toBeUndefined()
+  const view = Object.keys(permissions()).find((path) => path.startsWith(join(ctx.dir, 'git-view-')))
+  expect(permissions()[view!]).toBe('read')
+  expect(existsSync(view!)).toBe(false)
   const updated = join(root, 'release-2')
   copyFileSync(cli, updated)
   unlinkSync(launcher)
   symlinkSync(updated, launcher)
-  expect((await execute(req)).diff).toContain('after')
+  const resumed = await execute(req)
+  expect(resumed).toMatchObject({ blocked: true, summary: '任务受阻\n还需权限。' })
+  expect(resumed.diff).toContain('after')
   expect(permissions()[updated]).toBe('read')
   expect(permissions()[cli]).toBeUndefined()
   await expect(discard(ctx, repo, { ...run, worktree: repo.path })).rejects.toThrow(/拒绝/)
@@ -664,6 +679,20 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     const { createServer } = await import('node:http')
     const { once } = await import('node:events')
     setupRepo()
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', repo.path, '-c', 'core.hooksPath=/dev/null', ...args], {
+        encoding: 'utf8',
+      }).trim()
+    git('branch', 'baseline')
+    git('remote', 'add', 'origin', 'https://fixture:do-not-forward@github.com/demo/test.git')
+    writeFileSync(join(repo.path, 'tracked.txt'), 'compare')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'compare')
+    git('branch', 'peer')
+    write(ctx, "INSERT INTO projects VALUES('project','Test','','','',1,1)")
+    write(ctx, "INSERT INTO repos VALUES('repo','project','demo/test',?)", repo.path)
+    write(ctx, "INSERT INTO issues VALUES('issue','project','Test','doing',NULL,1,1,NULL,NULL,NULL)")
+    const plan = await previewGit(ctx, repo, { baseRef: 'baseline', compareRef: 'peer' })
+    run.id = propose(ctx, run.issueId, run.repoId, run.goal, run.acceptance, plan)
     // Keep the real CLI on PATH so the test exercises symlink resolution and
     // the same executable that bubblewrap will launch inside the sandbox.
     const auth: { readonly api: string } = await import('../server/agent-auth.ts')
@@ -673,6 +702,13 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     const cmd = [
       'test -z "${ACCESS_TOKEN+x}"',
       'test ! -r ../../private.txt',
+      'test ! -r "' + repo.path + '/.git/config"',
+      'test ! -w "$GIT_DIR/HEAD"',
+      'test "$(git rev-parse HEAD)" = ' + plan!.baseSha,
+      'git status --short --branch',
+      'git diff --name-only HEAD mybrain-compare | grep -Fx tracked.txt',
+      'test "$(git show mybrain-compare:tracked.txt)" = compare',
+      'test -z "$(git remote)"',
       'node --version',
       ...(existsSync(pnpm) && basename(realpathSync(pnpm)) === 'pnpm' ? ['pnpm --version'] : []),
       'cat tracked.txt >> sandbox.txt',
@@ -772,6 +808,8 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       ])
         expect(calls[0].body.tools).not.toContainEqual(expect.objectContaining({ type }))
       expect(JSON.stringify(calls[0].body).includes('local-skill-fixture')).toBe(true)
+      expect(JSON.stringify(calls[0].body)).toContain(plan!.compareSha)
+      expect(JSON.stringify(calls[0].body)).not.toContain('do-not-forward')
       const threadId = run.threadId
       expect(threadId).toBeTruthy()
       expect((await execute(req)).summary).toBe('local fixture')

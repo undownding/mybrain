@@ -245,6 +245,31 @@ it('separates initial approval, one-use tool approvals and final acceptance', as
   expect((await snapshot()).issues[0].status).toBe('done')
 })
 
+it('受阻任务保留部分成果并等待手动继续，只有恢复完成后才能验收', async () => {
+  const id = await proposal()
+  vi.mocked(connected).mockReturnValue(true)
+  const saved = { threadId: 'saved-thread', worktree: '/mock/tree' }
+  const partial = { summary: '任务受阻\n无法完成剩余验证。', diff: '+partial' }
+  vi.mocked(execute).mockImplementationOnce(async (req) => {
+    req.progress(saved)
+    return { ...partial, blocked: true }
+  })
+  expect((await act(id, 'confirm')).statusCode).toBe(200)
+  expect(await runNext(ctx)).toBe(true)
+  expect(details(ctx, id).run).toMatchObject({ ...saved, ...partial, status: 'failed' })
+  expect((await snapshot()).issues[0].status).toBe('blocked')
+  expect((await act(id, 'accept')).statusCode).toBe(409)
+  expect(await runNext(ctx)).toBe(false)
+
+  expect((await act(id, 'continue')).statusCode).toBe(200)
+  vi.mocked(execute).mockResolvedValueOnce({ summary: '验证通过', diff: '+finished' })
+  expect(await runNext(ctx)).toBe(true)
+  expect(vi.mocked(execute).mock.calls[1][0].run).toMatchObject({ id, ...saved })
+  expect(details(ctx, id).run).toMatchObject({ status: 'review', summary: '验证通过', diff: '+finished' })
+  expect((await snapshot()).issues[0].status).toBe('review')
+  expect((await act(id, 'accept')).statusCode).toBe(200)
+})
+
 it('interrupts in-flight jobs and waits for the runner to exit before continuation', async () => {
   const id = await proposal()
   vi.mocked(connected).mockReturnValue(true)

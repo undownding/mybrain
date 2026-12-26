@@ -7,7 +7,7 @@ import type { Repo, Run, Space } from './contracts.ts'
 
 const runGit = promisify(execFile)
 const limit = 512 * 1024
-async function git(path: string, args: string[], index?: string) {
+export async function git(path: string, args: string[], index?: string) {
   try {
     const result = await runGit(
       'git',
@@ -18,6 +18,8 @@ async function git(path: string, args: string[], index?: string) {
         'core.fsmonitor=false',
         '-c',
         'core.quotePath=false',
+        '-c',
+        'submodule.recurse=false',
         '-C',
         path,
         ...args,
@@ -30,6 +32,9 @@ async function git(path: string, args: string[], index?: string) {
           GIT_CONFIG_GLOBAL: '/dev/null',
           GIT_PAGER: 'cat',
           GIT_ALLOW_PROTOCOL: '',
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_NO_REPLACE_OBJECTS: '1',
+          GIT_NO_LAZY_FETCH: '1',
           ...(index && { GIT_INDEX_FILE: index }),
         },
         maxBuffer: limit,
@@ -49,12 +54,15 @@ function directory(ctx: Space, repo: Repo, run: Run) {
     throw new Error('仓库或任务标识不匹配')
   return join(ctx.dir, 'trees', run.id)
 }
-async function verifyRepo(repo: Repo) {
+export async function verifyRepo(repo: Repo) {
   if (
     !isAbsolute(repo.path) ||
     (await git(repo.path, ['rev-parse', '--show-toplevel'])).trimEnd() !== (await realpath(repo.path))
   )
     throw new Error('必须指定本地 Git 仓库的根目录')
+  const names = await git(repo.path, ['config', '--null', '--name-only', '--list'])
+  if (names.split('\0').some((name) => /^filter\..+\.(?:clean|smudge|process)$/i.test(name)))
+    throw new Error('仓库配置了外部 Git 过滤器，无法安全地准备任务工作树。')
 }
 async function verifyTree(repo: Repo, tree: string) {
   if ((await realpath(tree)) !== tree) throw new Error('工作树路径已变化')
@@ -72,7 +80,7 @@ async function verifyTree(repo: Repo, tree: string) {
     throw new Error('工作树与仓库登记信息不匹配')
 }
 
-export async function worktree(ctx: Space, repo: Repo, run: Run) {
+export async function worktree(ctx: Space, repo: Repo, run: Run, revision = 'HEAD') {
   const tree = directory(ctx, repo, run)
   await verifyRepo(repo)
   if (run.worktree || run.threadId) {
@@ -80,7 +88,7 @@ export async function worktree(ctx: Space, repo: Repo, run: Run) {
   } else {
     await mkdir(dirname(tree), { recursive: true, mode: 0o700 })
     if ((await realpath(dirname(tree))) !== dirname(tree)) throw new Error('工作目录不能是符号链接')
-    await git(repo.path, ['worktree', 'add', '--detach', tree, 'HEAD'])
+    await git(repo.path, ['worktree', 'add', '--detach', tree, revision])
   }
   await verifyTree(repo, tree)
   return tree

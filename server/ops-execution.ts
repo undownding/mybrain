@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { one, all, tx, write } from './db.ts'
 import { act, details, propose, removeRun } from './tasks.ts'
+import { describeGit, previewGit, saveTaskGit, taskRefs } from './task-git.ts'
 import { insertIssue } from './memos.ts'
 import { key, offset, project, projectScope, item, version, unchanged } from './ops-guard.ts'
 import type { OpTool, OpContext } from './ops-types.ts'
@@ -53,7 +54,7 @@ function materials(c: OpContext, projectId: string, ids: string[]) {
 }
 function runSnapshot(c: OpContext, id: string) {
   const r = item(c, 'runs', id)
-  const { approval } = details(c.ctx, r.id)
+  const { approval, git } = details(c.ctx, r.id)
   const repo = item(c, 'repos', r.repoId)
   const issue = item(c, 'issues', r.issueId)
   const projectName = project(c, r.projectId).name
@@ -62,7 +63,7 @@ function runSnapshot(c: OpContext, id: string) {
     'SELECT name,f.digest FROM run_materials a JOIN chat_attachments f ON f.id=a.attachmentId AND f.digest=a.digest WHERE runId=? AND share=1 ORDER BY a.rowid',
     id,
   )
-  return { r, approval, repo, issue, projectName, files }
+  return { r, approval, repo, issue, projectName, files, git }
 }
 const actions = ['confirm', 'continue', 'stop', 'accept', 'discard', 'allow', 'deny'] as const
 const verbs = {
@@ -167,7 +168,7 @@ export const executionTools: OpTool[] = [
     }),
     prepare(c, a) {
       const r = item(c, 'runs', a.runId)
-      const { approval, events } = details(c.ctx, r.id, a.eventAfter)
+      const { approval, events, git } = details(c.ctx, r.id, a.eventAfter)
       const n = a.diffOffset ?? 0
       return {
         data: {
@@ -176,6 +177,7 @@ export const executionTools: OpTool[] = [
           repoId: r.repoId,
           projectId: r.projectId,
           status: r.status,
+          git,
           goal: r.goal.slice(0, 1800),
           acceptance: r.acceptance,
           summary: r.summary.slice(0, 2400),
@@ -193,30 +195,33 @@ export const executionTools: OpTool[] = [
   {
     name: 'dispatch_task',
     description:
-      '拟定 Codex 任务。已存在事项必须复用 issueId。先查仓库，将刚才的方案具体写入 goal，给出可测试的 acceptance。只附用户同意共享的文件。确认后才创建并派发。',
+      '拟定 Codex 任务。复用已有 issueId，写明 goal 和可测试的 acceptance。只附同意共享的文件。指定分支、PR 或移植时必须传 baseRef 和所需的 compareRef，只写在目标里无效。支持 HEAD、本地分支、完整提交号、pr/编号、origin/分支名（后两种实时查询 GitHub）。确认后才获取缺少的提交并派发。',
     schema: z.object({
       repoId: key,
+      ...taskRefs,
       issueId: key.optional(),
       goal: z.string().trim().min(1).max(9000),
       acceptance: z.string().trim().min(1).max(2000),
       attachmentIds: z.array(key).max(6).optional(),
     }),
-    prepare(c, a) {
+    async prepare(c, a) {
       const snapshot = dispatchContext(c, a)
       const { repo, projectName, issue, files } = snapshot
+      const git = await previewGit(c.ctx, repo, a)
       return {
         title: '派给 Codex · ' + projectName,
         detail: [
           repo.slug + ' · ' + repo.path,
+          describeGit(git),
           issue ? '原事项 · ' + issue.title : '将创建新事项',
           '任务\n' + a.goal,
           '验收\n' + a.acceptance,
           '共享资料 · ' + (files.map((f) => f.name + (f.truncated ? '（截取）' : '')).join('、') || '无'),
         ].join('\n\n'),
-        payload: { a, baseline: version(snapshot) },
+        payload: { a, git, baseline: version(snapshot) },
       }
     },
-    apply(c, { a, baseline }) {
+    apply(c, { a, git, baseline }) {
       return tx(c.ctx, () => {
         const snapshot = dispatchContext(c, a)
         unchanged(snapshot, baseline)
@@ -224,7 +229,7 @@ export const executionTools: OpTool[] = [
         const issueId =
           issue?.id ??
           insertIssue(c.ctx, { projectId: repo.projectId, title: a.goal.slice(0, 2000), status: 'inbox' })
-        const runId = propose(c.ctx, issueId, repo.id, a.goal, a.acceptance)
+        const runId = propose(c.ctx, issueId, repo.id, a.goal, a.acceptance, git)
         for (const f of files)
           write(c.ctx, 'INSERT INTO run_materials VALUES(?,?,?)', runId, f.id, f.digest)
         act(c.ctx, runId, 'confirm')
@@ -240,16 +245,24 @@ export const executionTools: OpTool[] = [
   {
     name: 'run_action',
     description:
-      '操作已有执行记录。确认派发、继续、停止、验收、放弃，或批准/拒绝一次具体权限请求。每次都需要用户点击。',
+      '操作已有执行记录。确认派发、继续、停止、验收、放弃，或批准/拒绝一次具体权限请求。仅 continue 可按派工格式传 baseRef 和 compareRef 重新核对基线或对照。更换基线要求任务工作树干净。每次都需要用户点击。',
     schema: z.object({
       runId: key,
       action: z.enum(actions),
       followup: z.string().trim().max(5000).optional(),
       approvalId: key.optional(),
+      ...taskRefs,
     }),
-    prepare(
+    async prepare(
       c,
-      a: { runId: string; action: (typeof actions)[number]; approvalId?: string; followup?: string },
+      a: {
+        runId: string
+        action: (typeof actions)[number]
+        approvalId?: string
+        followup?: string
+        baseRef?: string
+        compareRef?: string
+      },
     ) {
       const snapshot = runSnapshot(c, a.runId)
       const { r, approval, repo, projectName, issue, files } = snapshot
@@ -267,6 +280,9 @@ export const executionTools: OpTool[] = [
         deny: ['approval'],
       }
       if (!allowed[a.action].includes(r.status)) invalid('当前状态不支持此操作，请先查询执行详情。')
+      if ((a.baseRef || a.compareRef) && a.action !== 'continue')
+        invalid('仅继续执行可重新指定任务基线或对照。')
+      const git = await previewGit(c.ctx, repo, a, r)
       const warning =
         a.action === 'discard'
           ? '会删除该任务独立工作树及未提交更改。'
@@ -277,6 +293,7 @@ export const executionTools: OpTool[] = [
         title: verbs[a.action] + ' · ' + projectName,
         detail: [
           repo.slug || repo.path,
+          ['confirm', 'continue'].includes(a.action) && describeGit(git ?? snapshot.git),
           '关联事项 · ' + issue.title,
           r.goal,
           '验收 · ' + r.acceptance,
@@ -289,15 +306,19 @@ export const executionTools: OpTool[] = [
         ]
           .filter(Boolean)
           .join('\n'),
-        payload: { a, baseline: version(snapshot) },
+        payload: { a, git, baseline: version(snapshot) },
       }
     },
-    async apply(c, { a, baseline }) {
+    async apply(c, { a, git, baseline }) {
       const snapshot = runSnapshot(c, a.runId)
       unchanged(snapshot, baseline)
       const { r } = snapshot
       if (a.action === 'discard') await removeRun(c.ctx, r.id)
-      else act(c.ctx, r.id, a.action, a.followup, a.approvalId)
+      else
+        tx(c.ctx, () => {
+          act(c.ctx, r.id, a.action, a.followup, a.approvalId)
+          saveTaskGit(c.ctx, r.id, git)
+        })
       return {
         message: '已处理「' + verbs[a.action as (typeof actions)[number]] + '」',
         runId: r.id,

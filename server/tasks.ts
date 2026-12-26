@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { all, one, settings, tx, write } from './db.ts'
 import { connected, execute, discard } from './agent.ts'
-import type { Space, Run, Issue, Repo, RunEvent } from './contracts.ts'
+import { saveTaskGit, taskGit } from './task-git.ts'
+import type { Space, Run, Issue, Repo, RunEvent, TaskGit } from './contracts.ts'
 export function fail(message: string, statusCode = 400): never {
   throw Object.assign(Error(message), { statusCode })
 }
@@ -23,25 +24,35 @@ function event(ctx: Space, id: string, kind: string, text: string) {
     Date.now(),
   )
 }
-export function propose(ctx: Space, issueId: string, repoId: string, goal: string, acceptance: string) {
+export function propose(
+  ctx: Space,
+  issueId: string,
+  repoId: string,
+  goal: string,
+  acceptance: string,
+  plan?: TaskGit,
+) {
   const issue = lookup<Issue>(ctx, 'issues', issueId)
   const repo = lookup<Repo>(ctx, 'repos', repoId)
   if (issue.projectId !== repo.projectId || !repo.path) fail('请选择本项目的本地仓库')
   const id = randomUUID(),
     t = Date.now()
-  write(
-    ctx,
-    "INSERT INTO runs(id,issueId,projectId,repoId,goal,acceptance,status,createdAt,updatedAt) VALUES(?,?,?,?,?,?,'proposed',?,?)",
-    id,
-    issue.id,
-    issue.projectId,
-    repo.id,
-    goal,
-    acceptance,
-    t,
-    t,
-  )
-  return id
+  return tx(ctx, () => {
+    write(
+      ctx,
+      "INSERT INTO runs(id,issueId,projectId,repoId,goal,acceptance,status,createdAt,updatedAt) VALUES(?,?,?,?,?,?,'proposed',?,?)",
+      id,
+      issue.id,
+      issue.projectId,
+      repo.id,
+      goal,
+      acceptance,
+      t,
+      t,
+    )
+    saveTaskGit(ctx, id, plan)
+    return id
+  })
 }
 function status(ctx: Space, run: Run, next: Run['status'], issueStatus?: Issue['status']) {
   const now = Date.now()
@@ -117,6 +128,7 @@ export function details(ctx: Space, id: string, after = 0) {
   const run = lookup<Run>(ctx, 'runs', id)
   return {
     run,
+    git: taskGit(ctx, id),
     events: all<RunEvent>(ctx, 'SELECT * FROM events WHERE runId=? AND id>? ORDER BY id', id, after),
     approval:
       one<{ id: string; description: string }>(
@@ -198,7 +210,12 @@ export async function runNext(ctx: Space, runner = execute) {
     })
     tx(ctx, () => {
       write(ctx, 'UPDATE runs SET summary=?,diff=? WHERE id=?', result.summary, result.diff, id)
-      if (!stopped()) status(ctx, lookup(ctx, 'runs', id), 'review', 'review')
+      const current = lookup<Run>(ctx, 'runs', id)
+      if (current.status === 'interrupted') return
+      if (result.blocked) {
+        status(ctx, current, 'failed', 'blocked')
+        event(ctx, id, 'warning', '任务受阻，已保留工作树。解除阻塞后可继续原任务。')
+      } else status(ctx, current, 'review', 'review')
     })
   } catch (e) {
     const message = e instanceof Error ? e.message : '执行失败'

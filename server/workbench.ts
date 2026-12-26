@@ -75,6 +75,7 @@ function importPersonal(ctx: Space, root: string) {
     'moods',
     'suggestions',
     'runs',
+    'run_git',
     'response_sources',
     'context_reset',
     'dream_processed',

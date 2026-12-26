@@ -18,8 +18,10 @@ import { remember, chatTools, toolContext, bindOperations, withOperations } from
 import { z } from 'zod'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { one, all, write, tx, settings, secret } from './db.ts'
-import type { Space, Issue, Message, Memory, Project, AppData, Repo } from './contracts.ts'
+import type { Space, Issue, Message, Memory, Project, AppData, Repo, Run } from './contracts.ts'
 import { lookup, fail, propose, act, removeRun, details } from './tasks.ts'
+import { describeGit, previewGit, saveTaskGit, taskRefs } from './task-git.ts'
+import { version, unchanged } from './ops-guard.ts'
 import { connected, chat } from './agent.ts'
 import { ghReady } from './evidence-github.ts'
 import { importDiscovery, previewDiscovery } from './discovery.ts'
@@ -335,14 +337,56 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
   post('/memories/forget', z.object({ id }), (ctx, v) => forget(ctx, v.id))
   post(
     '/runs',
-    z.object({ issueId: id, repoId: id, goal: z.string().trim().min(1).max(10000), acceptance: title }),
-    (ctx, v) => ({ id: propose(ctx, v.issueId, v.repoId, v.goal, v.acceptance) }),
+    z.object({
+      issueId: id,
+      repoId: id,
+      goal: z.string().trim().min(1).max(10000),
+      acceptance: title,
+      ...taskRefs,
+    }),
+    async (ctx, v) => {
+      const repo = lookup<Repo>(ctx, 'repos', v.repoId)
+      if (lookup<Issue>(ctx, 'issues', v.issueId).projectId !== repo.projectId || !repo.path)
+        fail('请选择本项目的本地仓库')
+      const plan = await previewGit(ctx, repo, v)
+      return { id: propose(ctx, v.issueId, v.repoId, v.goal, v.acceptance, plan) }
+    },
   )
+  const gitSelection = z.object({ id, ...taskRefs })
+  async function continueGit(ctx: Space, input: z.infer<typeof gitSelection>) {
+    const run = lookup<Run>(ctx, 'runs', input.id)
+    if (!['review', 'failed', 'interrupted'].includes(run.status)) fail('当前任务无法继续。', 409)
+    const repo = lookup<Repo>(ctx, 'repos', run.repoId)
+    const plan = await previewGit(ctx, repo, input, run)
+    if (!plan) fail('请填写基线或对照。')
+    return { run, plan }
+  }
+  post('/runs/git-preview', gitSelection, async (ctx, input) => {
+    const change = await continueGit(ctx, input)
+    return { detail: describeGit(change.plan), digest: version(change) }
+  })
   post(
     '/runs/action',
-    z.object({ id, action: id, followup: z.string().max(5000).optional(), approvalId: id.optional() }),
-    (ctx, v) =>
-      v.action === 'discard' ? removeRun(ctx, v.id) : act(ctx, v.id, v.action, v.followup, v.approvalId),
+    gitSelection.extend({
+      action: id,
+      followup: z.string().max(5000).optional(),
+      approvalId: id.optional(),
+      digest: id.optional(),
+    }),
+    async (ctx, v) => {
+      if (v.baseRef || v.compareRef || v.digest) {
+        if (v.action !== 'continue' || !v.digest) fail('请先预览并确认任务基线。')
+        const change = await continueGit(ctx, v)
+        unchanged(change, v.digest)
+        return tx(ctx, () => {
+          unchanged(lookup(ctx, 'runs', v.id), version(change.run))
+          act(ctx, v.id, v.action, v.followup)
+          saveTaskGit(ctx, v.id, change.plan)
+        })
+      }
+      if (v.action === 'discard') return removeRun(ctx, v.id)
+      act(ctx, v.id, v.action, v.followup, v.approvalId)
+    },
   )
   app.get(api + '/runs/:id', (req) => details(resolve(req), (req.params as { id: string }).id))
   app.get(api + '/runs/:id/events', (req, reply) => {

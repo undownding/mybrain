@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowRight,
@@ -10,13 +10,53 @@ import {
   SquareTerminal,
   Trash2,
 } from 'lucide-react'
-import type { Run, RunEvent } from '../server/contracts'
+import type { Run, RunEvent, TaskGit } from '../server/contracts'
 import { Chat } from './pages'
 import { IssueEditor } from './IssueEditor'
 import { MessageAttachments } from './ChatAttachments'
 import { useUI, go, Modal, date, colors, runStates, Empty, issueKeywords } from './common'
 import type { Popup } from './common'
 import { api, url } from './ui'
+
+function GitFields({ resume = false }: { resume?: boolean }) {
+  return (
+    <details>
+      <summary>{resume ? '调整任务基线或对照' : '指定 Git 基线和对照（可选）'}</summary>
+      <div className="form">
+        <label>
+          任务基线
+          <input
+            className="field"
+            name="baseRef"
+            maxLength={200}
+            placeholder={resume ? '留空保留任务基线' : '留空使用首次执行时的 HEAD'}
+          />
+        </label>
+        <label>
+          只读对照
+          <input
+            className="field"
+            name="compareRef"
+            maxLength={200}
+            placeholder={resume ? '留空保留已有对照' : '例如 origin/feature'}
+          />
+        </label>
+        <small>
+          可填本地分支、完整提交号、pr/编号或 origin/分支名。后两种通过 gh 核验
+          GitHub，确认后按需获取提交，不切换主仓库分支。
+          {resume && '更换基线需要干净的任务工作树。'}
+        </small>
+      </div>
+    </details>
+  )
+}
+function gitSelection(values: FormData) {
+  return {
+    baseRef: String(values.get('baseRef') || '').trim() || undefined,
+    compareRef: String(values.get('compareRef') || '').trim() || undefined,
+  }
+}
+
 export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
   const { data, open, notify, save, refresh } = useUI()
   const { type, id } = popup
@@ -101,6 +141,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
         const run = await api<{ id: string }>('/runs', {
           issueId: id,
           repoId: field('repoId'),
+          ...gitSelection(values),
           goal: field('goal'),
           acceptance: field('acceptance'),
         })
@@ -273,6 +314,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
               ))}
             </select>
           </label>
+          <GitFields />
           <label>
             任务目标
             <textarea
@@ -510,8 +552,9 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
 }
 
 type Approval = { id: string; description: string }
-type Detail = { run: Run; events: RunEvent[]; approval: Approval | null }
+type Detail = { run: Run; events: RunEvent[]; approval: Approval | null; git?: TaskGit }
 function RunModal({ id }: { id: string }) {
+  const selection = useRef<HTMLFormElement>(null)
   const { data, refresh, notify, express, open } = useUI()
   const [result, set] = useState<Detail>(),
     [busy, work] = useState(false),
@@ -551,7 +594,17 @@ function RunModal({ id }: { id: string }) {
     if (action === 'discard' && !confirm('确定放弃？该任务工作树及其中尚未提交的修改将会被删除。')) return
     work(true)
     try {
-      await api('/runs/action', { id, action, approvalId: approval?.id, followup })
+      const refs =
+        action === 'continue' && selection.current
+          ? gitSelection(new FormData(selection.current))
+          : undefined
+      let digest: string | undefined
+      if (refs?.baseRef || refs?.compareRef) {
+        const preview = await api<{ detail: string; digest: string }>('/runs/git-preview', { id, ...refs })
+        if (!confirm(preview.detail + '\n\n确认按以上提交继续执行？')) return
+        digest = preview.digest
+      }
+      await api('/runs/action', { id, action, approvalId: approval?.id, followup, ...refs, digest })
       await Promise.all([load(), refresh()])
       type('')
       if (action === 'accept') express('celebrate')
@@ -573,6 +626,24 @@ function RunModal({ id }: { id: string }) {
         {runStates[run.status]} · {repo?.path}
       </p>
       <p>验收标准 · {run.acceptance}</p>
+      {result.git ? (
+        <div className="evidence">
+          <p>
+            基线 · {result.git.baseRef} · {result.git.baseSha}
+          </p>
+          {result.git.compareRef && (
+            <p>
+              只读对照 · {result.git.compareRef} · {result.git.compareSha}
+            </p>
+          )}
+          {result.git.switchFrom && <p>执行时将从 {result.git.switchFrom} 切换干净的任务工作树。</p>}
+          {run.status === 'proposed' && (
+            <small>远端引用由工作台核验，确认后按需获取提交对象。沙箱不继承登录凭据。</small>
+          )}
+        </div>
+      ) : (
+        run.status === 'proposed' && <p>基线 · 首次执行时的本地 HEAD</p>
+      )}
       {run.status === 'proposed' && (
         <>
           <div className="evidence">
@@ -618,12 +689,15 @@ function RunModal({ id }: { id: string }) {
         </div>
       )}
       {['review', 'interrupted', 'failed'].includes(run.status) && (
-        <textarea
-          className="field"
-          placeholder="补充要求后继续执行…"
-          value={followup}
-          onChange={(e) => type(e.target.value)}
-        />
+        <form className="form" ref={selection} onSubmit={(e) => e.preventDefault()}>
+          <GitFields resume />
+          <textarea
+            className="field"
+            placeholder="补充要求后继续执行…"
+            value={followup}
+            onChange={(e) => type(e.target.value)}
+          />
+        </form>
       )}
       {run.status === 'review' && <small>接受会保留工作树，原仓库需自行合并。</small>}
       <div className="formActions">

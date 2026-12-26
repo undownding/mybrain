@@ -1,6 +1,6 @@
 // Real browser and loopback server, disposable database, synthetic files only.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser, type Page } from 'playwright'
@@ -13,6 +13,7 @@ delete process.env.MYBRAIN_ORIGIN
 delete process.env.MYBRAIN_PASSKEY_RP_ID
 const { buildApp } = await import('../server/app.ts')
 const { authDB, newCode } = await import('../server/pair.ts')
+const { git } = await import('../server/agent-git.ts')
 const app = await buildApp(home)
 const auth = authDB(home)
 let browser: Browser | undefined
@@ -132,6 +133,64 @@ try {
       issue.todos?.map((t) => [t.title, t.done]),
       [['核对间距', true]],
     )
+
+    // No worker or external account. Stop in the queue, then change the
+    // requested baseline through the original run's confirmation dialog.
+    const repo = mkdtempSync(join(home, 'repo-'))
+    await git(repo, ['init', '-q', '-b', 'main'])
+    await git(repo, [
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=test@example.org',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'base',
+    ])
+    await git(repo, ['branch', 'topic'])
+    const sha = (await git(repo, ['rev-parse', 'HEAD'])).trim()
+    writeFileSync(
+      join(home, 'work/credentials/siwc.json'),
+      JSON.stringify({
+        clientId: 'fixture',
+        sub: 'test',
+        tokens: {
+          access: 'test',
+          refresh: 'test',
+          expires: Date.now() + 60000,
+          scopes: ['chatgpt.tokens.use.direct'],
+        },
+      }),
+    )
+    await page.request.post(origin + '/api/work/repos', {
+      headers: { origin },
+      data: { projectId, slug: '', path: repo },
+    })
+    await page.reload()
+    await page.getByLabel('筛选项目').selectOption(projectId)
+    await row.getByText(title).click()
+    await button(page, '交给 Codex').click()
+    await dialog.getByText('指定 Git 基线', { exact: false }).click()
+    await dialog.getByLabel('任务基线').fill('topic')
+    await dialog.getByLabel('只读对照').fill('main')
+    await button(page, '预览任务').click()
+    await dialog.getByText('基线 · topic · ' + sha).waitFor()
+    await capture(page, 'dispatch-' + tag)
+    await button(page, '确认执行').click()
+    await button(page, '中断').click()
+    await dialog.getByText('调整任务基线或对照').click()
+    await dialog.getByLabel('任务基线').fill('main')
+    await dialog.getByLabel('只读对照').fill('topic')
+    page.once('dialog', async (prompt) => {
+      assert.ok(prompt.message().includes('只读对照 · topic · ' + sha))
+      await prompt.accept()
+    })
+    await button(page, '继续执行').click()
+    await dialog.getByText('基线 · main · ' + sha).waitFor()
+    await button(page, '中断').click()
+    await button(page, '继续执行').waitFor()
+    await page.keyboard.press('Escape')
 
     await page.goto(origin + '/#memory')
     await page.getByLabel('筛选项目').selectOption(projectId)
