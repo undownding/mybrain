@@ -861,10 +861,10 @@ function Preferences({ data, refresh, notify }: Props) {
               <Plug />
               Skills 与 MCP
             </h3>
+            <p>这里的项目授权仅供白龙在今日和项目对话中使用。派给 Codex 的任务沿用主机上的 Codex 配置。</p>
             <p>
               在数据目录的 <code>work/</code> 下添加 <code>skills/名称/SKILL.md</code> 或{' '}
-              <code>mcp.json</code>
-              。仅勾选信任的能力，授权将在新任务中生效。
+              <code>mcp.json</code>，重新扫描后仅勾选信任的能力。
             </p>
             {profile.warnings.map((w) => (
               <p role="alert" key={w}>

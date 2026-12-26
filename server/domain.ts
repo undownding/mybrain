@@ -409,16 +409,18 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
         key,
         last,
       ) as { id: number }[]
-      const run = one<{ status: string }>(ctx, 'SELECT status FROM runs WHERE id=?', key)!
+      const run = one<Pick<Run, 'status' | 'threadId' | 'worktree'>>(
+        ctx,
+        'SELECT status,threadId,worktree FROM runs WHERE id=?',
+        key,
+      )!
       const approval =
         one(ctx, 'SELECT id,description FROM approvals WHERE runId=? AND decision IS NULL', key) ?? null
-      const state = JSON.stringify([run.status, approval])
+      const state = JSON.stringify([run, approval])
       if (events.length || state !== prev) {
         last = events.at(-1)?.id ?? last
         prev = state
-        reply.raw.write(
-          'id: ' + last + '\ndata: ' + JSON.stringify({ events, status: run.status, approval }) + '\n\n',
-        )
+        reply.raw.write('id: ' + last + '\ndata: ' + JSON.stringify({ events, ...run, approval }) + '\n\n')
       } else if (++beats % 15 === 0) reply.raw.write(': keep-alive\n\n')
       if (beats > 120) reply.raw.end()
     }

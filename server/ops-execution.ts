@@ -66,6 +66,7 @@ function runSnapshot(c: OpContext, id: string) {
   return { r, approval, repo, issue, projectName, files, git }
 }
 const actions = ['confirm', 'continue', 'stop', 'accept', 'discard', 'allow', 'deny'] as const
+const codexNotice = '会话保存在宿主 Codex，任务使用宿主配置的 Skills 和 MCP。'
 const verbs = {
   confirm: '启动任务',
   continue: '继续执行',
@@ -212,6 +213,7 @@ export const executionTools: OpTool[] = [
         title: '派给 Codex · ' + projectName,
         detail: [
           repo.slug + ' · ' + repo.path,
+          codexNotice,
           describeGit(git),
           issue ? '原事项 · ' + issue.title : '将创建新事项',
           '任务\n' + a.goal,
@@ -293,6 +295,7 @@ export const executionTools: OpTool[] = [
         title: verbs[a.action] + ' · ' + projectName,
         detail: [
           repo.slug || repo.path,
+          ['confirm', 'continue'].includes(a.action) && codexNotice,
           ['confirm', 'continue'].includes(a.action) && describeGit(git ?? snapshot.git),
           '关联事项 · ' + issue.title,
           r.goal,

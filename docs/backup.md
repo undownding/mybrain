@@ -30,4 +30,6 @@ pnpm backup restore work --file .mybrain/work/backups/2026-12-20.mbkp --to /srv/
 
 检查恢复结果时，将 Web 服务的 `MYBRAIN_HOME` 设为新根目录。先核对项目、记忆、图片、对话操作回执和任务记录。检查到期提醒，确认是否仍需补发，再启动 Worker。运行中或已排队的旧任务都会转为中断，须核对原工作树后决定是否继续。Git 仓库、工作树、Skills、MCP 定义、独立凭据、设备配对与推送授权需要另行恢复或重新配置。
 
+快照包含工作台的执行记录和会话 ID。Codex 会话文件保存在 Worker 账号的 `CODEX_HOME`（默认 `~/.codex`），不随快照备份。迁移主机后，如需继续原会话，请核对该账号的会话文件、Codex 配置和原工作树。
+
 运行 `pnpm exec vitest run tests/backup.test.ts` 可在临时目录中验证快照轮换、文件损坏、删除后恢复、相簿一致性与任务暂停。

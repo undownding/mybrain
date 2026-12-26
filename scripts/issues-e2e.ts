@@ -14,6 +14,8 @@ delete process.env.MYBRAIN_PASSKEY_RP_ID
 const { buildApp } = await import('../server/app.ts')
 const { authDB, newCode } = await import('../server/pair.ts')
 const { git } = await import('../server/agent-git.ts')
+const { openSpace } = await import('../server/db.ts')
+const { runNext } = await import('../server/tasks.ts')
 const app = await buildApp(home)
 const auth = authDB(home)
 let browser: Browser | undefined
@@ -134,8 +136,8 @@ try {
       [['核对间距', true]],
     )
 
-    // No worker or external account. Stop in the queue, then change the
-    // requested baseline through the original run's confirmation dialog.
+    // Stop in the queue, then change the requested baseline through the
+    // original run's confirmation dialog. No external account is involved.
     const repo = mkdtempSync(join(home, 'repo-'))
     await git(repo, ['init', '-q', '-b', 'main'])
     await git(repo, [
@@ -176,6 +178,7 @@ try {
     await dialog.getByLabel('只读对照').fill('main')
     await button(page, '预览任务').click()
     await dialog.getByText('基线 · topic · ' + sha).waitFor()
+    await dialog.getByText(/主机.*Codex.*Skills 和 MCP/).waitFor()
     await capture(page, 'dispatch-' + tag)
     await button(page, '确认执行').click()
     await button(page, '中断').click()
@@ -188,8 +191,28 @@ try {
     })
     await button(page, '继续执行').click()
     await dialog.getByText('基线 · main · ' + sha).waitFor()
-    await button(page, '中断').click()
-    await button(page, '继续执行').waitFor()
+    // Simulate Codex becoming ready after the modal already shows "running".
+    // Session details must arrive over SSE even without a new log or status.
+    const ctx = openSpace('work', home)
+    const threadId = crypto.randomUUID()
+    const worktree = join(ctx.dir, 'trees', tag)
+    const done = Promise.withResolvers<void>()
+    const job = runNext(ctx, async ({ progress }) => {
+      await dialog.getByText('执行中 · ' + repo).waitFor()
+      progress({ threadId, worktree })
+      await done.promise
+      return { summary: '', diff: '' }
+    })
+    try {
+      await dialog.getByText('Codex 会话 ID · ' + threadId).waitFor()
+      await dialog.getByText(worktree, { exact: true }).waitFor()
+      await button(page, '中断').click()
+      await button(page, '继续执行').waitFor()
+    } finally {
+      done.resolve()
+      await job
+      ctx.db.close()
+    }
     await page.keyboard.press('Escape')
 
     await page.goto(origin + '/#memory')

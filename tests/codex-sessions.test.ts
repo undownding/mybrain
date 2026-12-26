@@ -165,6 +165,28 @@ it('exposes only a sanitized session slug and skips a reused checkout with a con
   expect((await importCodexProgress(ctx, now)).imported).toBe(1)
   expect(memories()[0].text).toContain('已完成新项目')
 })
+it('skips MyBrain task threads in shared host discovery and imports only their reviewed summaries', async () => {
+  enable()
+  file('task', answer('已完成重复回复'), repo, { originator: 'MyBrain' })
+  file('other-space', answer('已完成其他空间的任务'), repo, { originator: 'MyBrain' })
+  file('host', answer('已完成宿主任务'), repo, { originator: 'codex_cli_rs' })
+  write(ctx, "INSERT INTO issues VALUES('i','p','登录','doing',NULL,1,1,NULL,NULL,NULL)")
+  write(
+    ctx,
+    `INSERT INTO runs(id,issueId,projectId,repoId,goal,acceptance,status,threadId,summary,createdAt,updatedAt)
+    VALUES('run','i','p','r','目标','要求','review','task','已修复登录',?,?)`,
+    since,
+    since,
+  )
+  expect((await recentCodexSessions(now)).sessions.map((s) => s.id)).toEqual(['host'])
+  expect((await importCodexProgress(ctx, now)).imported).toBe(2)
+  expect(memories().map((m) => m.text)).toEqual(
+    expect.arrayContaining([
+      'Codex · 会话 host · 已完成宿主任务',
+      'Codex · 执行 run（待验收） · 已修复登录',
+    ]),
+  )
+})
 it.each([false, true])(
   'matches worktrees by main checkout only for an unambiguous project (shared %s)',
   async (shared) => {

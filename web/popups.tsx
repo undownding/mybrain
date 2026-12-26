@@ -553,6 +553,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
 
 type Approval = { id: string; description: string }
 type Detail = { run: Run; events: RunEvent[]; approval: Approval | null; git?: TaskGit }
+type RunUpdate = Pick<Detail, 'events' | 'approval'> & Pick<Run, 'status' | 'threadId' | 'worktree'>
 function RunModal({ id }: { id: string }) {
   const selection = useRef<HTMLFormElement>(null)
   const { data, refresh, notify, express, open } = useUI()
@@ -570,7 +571,7 @@ function RunModal({ id }: { id: string }) {
     if (!status || !['queued', 'running', 'approval'].includes(status)) return
     const events = new EventSource(url('/runs/' + id + '/events'))
     events.onmessage = (e) => {
-      const v = JSON.parse(e.data) as { status: string; events: RunEvent[]; approval: Approval | null }
+      const v = JSON.parse(e.data) as RunUpdate
       if (v.status !== status) {
         void load()
         void refresh()
@@ -580,6 +581,7 @@ function RunModal({ id }: { id: string }) {
         (old) =>
           old && {
             ...old,
+            run: { ...old.run, threadId: v.threadId, worktree: v.worktree },
             approval: v.approval,
             events: [...old.events, ...v.events.filter((x) => x.id > (old.events.at(-1)?.id || 0))],
           },
@@ -647,15 +649,8 @@ function RunModal({ id }: { id: string }) {
       {run.status === 'proposed' && (
         <>
           <div className="evidence">
-            执行会使用 ChatGPT 订阅，在独立工作树中读写和测试。默认禁止命令联网，不会自动合并或推送。
-            <p>
-              技能 {data.settings.skills.filter((s) => s.enabled && s.projectId === run.projectId).length}{' '}
-              个 · MCP{' '}
-              {data.settings.mcp
-                .filter((s) => s.enabled && s.projectId === run.projectId)
-                .map((m) => m.name)
-                .join('、') || '未启用'}
-            </p>
+            任务使用工作台的 ChatGPT 订阅和独立工作树。沙箱命令默认禁止联网，不会自动合并或推送。
+            <p>会话保存在主机的 Codex 目录中。任务可使用主机上为 Codex 配置的 Skills 和 MCP。</p>
           </div>
           {!data.connected && (
             <a className="textBtn" href="#settings" onClick={() => open(null)}>
@@ -666,6 +661,7 @@ function RunModal({ id }: { id: string }) {
         </>
       )}
       {run.worktree && <code>{run.worktree}</code>}
+      {run.threadId && <code>Codex 会话 ID · {run.threadId}</code>}
       {events.length > 0 && (
         <details open={['running', 'approval'].includes(run.status)}>
           <summary>执行日志 · {events.length}</summary>
@@ -690,6 +686,7 @@ function RunModal({ id }: { id: string }) {
       )}
       {['review', 'interrupted', 'failed'].includes(run.status) && (
         <form className="form" ref={selection} onSubmit={(e) => e.preventDefault()}>
+          <small>继续执行会使用主机上的 Codex 配置。请勿同时在其他客户端继续同一会话。</small>
           <GitFields resume />
           <textarea
             className="field"

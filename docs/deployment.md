@@ -30,6 +30,8 @@ pnpm pair
 
 安装脚本保留已有的 `~/.config/mybrain/service.env`。首次安装会创建指向当前目录的 `~/.local/opt/mybrain` 软链接，并使用 `MYBRAIN_HOME` 或项目内的 `.mybrain` 作为数据目录。服务环境中的同名变量优先于域名文件，升级时请移除冲突的旧 `MYBRAIN_ORIGIN`。切换出原先的 Tailscale 身份校验时需同步检查 `MYBRAIN_OWNER`。可选素材安装方法见[白龙副官](../README.md#白龙副官)。
 
+Web 和 Worker 默认使用服务账号的 `~/.codex`。若平时使用自定义 Codex 目录，在 `~/.config/mybrain/service.env` 中将 `CODEX_HOME` 设为相同的绝对路径，重启用户服务。派工前请核对该账号下的 [Codex 会话与扩展配置](agent.md#授权和验收任务)。如果 MCP 依赖环境变量，请确认 Worker 进程也能读取主机 `config.toml` 中为该服务指定的变量。交互式终端中的设置未必传给用户服务。
+
 用户服务 `mybrain-pm2.service` 运行 `pm2-runtime`，读取根目录的 [ecosystem.yaml](../ecosystem.yaml)。PM2 单独管理 `mybrain-web` 和 `mybrain-worker`，每项一个实例，异常退出 3 秒后重启。systemd 负责启动和恢复 PM2。进程目录为 `~/.local/state/mybrain/pm2`，请用项目的 PM2 脚本查看。无需额外执行 `pm2 save` 或 `pm2 startup`。
 
 运行 `loginctl show-user "$USER" -p Linger` 查看用户服务是否可在无人登录时启动。如果需要且尚未开启，可用有权限的账号执行 `loginctl enable-linger "$USER"`，这会影响此用户的所有服务。

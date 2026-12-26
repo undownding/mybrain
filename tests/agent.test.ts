@@ -4,6 +4,8 @@ import {
   writeFileSync,
   readFileSync,
   realpathSync,
+  readdirSync,
+  renameSync,
   existsSync,
   rmSync,
   statSync,
@@ -14,7 +16,7 @@ import {
 } from 'node:fs'
 import TOML from '@iarna/toml'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SignJWT, generateKeyPair, exportJWK } from 'jose'
@@ -43,6 +45,11 @@ function credentials(expires = Date.now() + 1_200_000) {
 }
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'mybrain-test-'))
+  // Even the opt-in real CLI test must never load the developer's Codex
+  // configuration, credentials, extensions or session history.
+  vi.stubEnv('HOME', join(root, 'user'))
+  vi.stubEnv('CODEX_HOME', undefined)
+  mkdirSync(join(root, 'user', '.codex'), { recursive: true })
   ctx = openSpace('work', root)
   repo = { id: 'repo', projectId: 'project', slug: 'demo/test', path: join(root, 'source') }
   run = {
@@ -590,6 +597,21 @@ exit 1
 
 it('starts, approves, resumes and discards only an isolated checkout with staged + new file preview', async () => {
   setupRepo()
+  const home = join(root, 'user')
+  const configPath = join(home, '.codex', 'config.toml')
+  const hostConfig = '[mcp_servers.host_fixture]\ncommand = "/bin/true"\n'
+  writeFileSync(configPath, hostConfig)
+  const skills = [
+    { name: 'enabled', scope: 'user', enabled: true },
+    { name: 'disabled', scope: 'user', enabled: false },
+    { name: 'repo', scope: 'repo', enabled: true },
+  ].map((skill) => {
+    const dir = join(home, '.codex', 'skills', skill.name)
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, 'SKILL.md')
+    writeFileSync(path, skill.name)
+    return { ...skill, path }
+  })
   const cli = join(root, 'release-1')
   const launcher = join(root, 'codex')
   symlinkSync(cli, launcher)
@@ -599,32 +621,53 @@ it('starts, approves, resumes and discards only an isolated checkout with staged
       process.execPath +
       '\n' +
       `
-if(process.argv[2]==='sandbox')process.exit(process.env.ACCESS_TOKEN ? 1 : 0)
+const tokenKey=Object.keys(process.env).find(name=>name.startsWith('MYBRAIN_CODEX_TOKEN_'))
+if(process.argv[2]==='sandbox')process.exit(tokenKey || process.env.ACCESS_TOKEN ? 1 : 0)
+if(process.argv[2]==='mcp'){
+  if (tokenKey || process.env.ACCESS_TOKEN || process.cwd() !== process.env.CODEX_HOME) process.exit(1)
+  console.log('[]')
+  process.exit(0)
+}
 const fs=require('node:fs'), lines=require('node:readline').createInterface({input:process.stdin})
 const send=msg=>console.log(JSON.stringify(msg))
 const threadId='thread',turnId='turn'
-let resumed=false
+let resumed=false, permissions
 lines.on('line',line=>{
   const {id,method,result,params}=JSON.parse(line)
   if(method==='initialize')send({id,result:{}})
+  if(method==='skills/list'){
+    if (params.cwds[0] !== process.cwd()) process.exit(4)
+    send({id,result:{data:[{cwd:process.cwd(),skills:${JSON.stringify(skills)},errors:[]}]}})
+  }
   if(method==='thread/start'||method==='thread/resume') {
     resumed=method==='thread/resume'
+    permissions=params.config.permissions[params.permissions].filesystem
     if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
     send({id,result:{thread:{id:threadId},cwd:process.cwd(),modelProvider:params.modelProvider,
-      approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:'mybrain'},
+      approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:params.permissions},
       sandbox:{type:'workspaceWrite',networkAccess:false}}})
   }
   if(method==='turn/start'){
+    fs.writeFileSync(${JSON.stringify(join(root, 'launch.json'))}, JSON.stringify({
+      home:process.env.HOME, codexHome:process.env.CODEX_HOME, args:process.argv.slice(2), input:params.input, permissions
+    }))
     send({id,result:{turn:{id:turnId}}})
     send({id:55,method:'item/permissions/requestApproval',params:{threadId,turnId,permissions:{network:{enabled:true}}}})
   }
   if(id===55 && result.permissions.network.enabled){
+    send({id:56,method:'mcpServer/elicitation/request',params:{
+      threadId,turnId,serverName:'host_fixture',message:'host confirmation',mode:'form',
+      requestedSchema:{type:'object',properties:{}}
+    }})
+  }
+  if(id===56){
+    if (result.action!=='accept') process.exit(3)
     fs.writeFileSync('new.txt','new file')
     fs.writeFileSync('tracked.txt','after')
     const record=item=>send({method:'item/completed',params:{threadId,turnId,item}})
     record({type:'commandExecution',command:'git status',exitCode:1})
     record({type:'agentMessage',phase:'commentary',text:'检查代码中'})
-    const text=resumed?'任务受阻\\n还需权限。':'done '+process.env.ACCESS_TOKEN
+    const text=resumed?'任务受阻\\n还需权限。':'done '+process.env[tokenKey]
     record({type:'agentMessage',phase:'final_answer',text})
     send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}})
   }
@@ -634,28 +677,40 @@ lines.on('line',line=>{
   )
   vi.stubEnv('PATH', root + ':' + process.env.PATH)
   const req = agentRequest()
+  // Stale grants in project chat must not prevent a Codex task or appear in its prompt.
+  req.settings.skills = [
+    { path: join(ctx.dir, 'chat-only', 'SKILL.md'), projectId: run.projectId, enabled: true },
+  ]
+  req.settings.mcp = [{ name: 'chat-only', projectId: run.projectId, enabled: true, tools: ['read'] }]
   const response = await execute(req)
   expect(response.summary).toBe('done [redacted]')
   expect(response.blocked).toBeFalsy()
   expect(response.diff).toContain('+new file')
   expect(response.diff).toContain('+after')
-  expect(req.approve).toHaveBeenCalledTimes(1)
+  expect(req.approve).toHaveBeenCalledTimes(2)
+  expect(req.approve).toHaveBeenCalledWith(expect.stringContaining('host confirmation'))
   expect(run.threadId).toBe('thread')
   expect(readFileSync(join(repo.path, 'tracked.txt'), 'utf8')).toBe('dirty')
-  const config = () => readFileSync(join(ctx.dir, 'codex', run.id, 'config.toml'), 'utf8')
-  const permissions = () => {
-    const parsed = TOML.parse(config()) as {
-      permissions: { mybrain: { filesystem: Record<string, unknown> } }
-    }
-    return parsed.permissions.mybrain.filesystem
+  const launchPermissions = () => {
+    const launch = JSON.parse(readFileSync(join(root, 'launch.json'), 'utf8'))
+    expect(launch.home).toBe(home)
+    expect(launch.codexHome ?? join(launch.home, '.codex')).toBe(join(home, '.codex'))
+    expect(readFileSync(configPath, 'utf8')).toBe(hostConfig)
+    expect(JSON.stringify(launch)).not.toContain(key)
+    expect(JSON.stringify(launch)).not.toContain('chat-only')
+    const permissions: Record<string, string> = launch.permissions
+    expect(permissions[dirname(skills[0].path)]).toBe('read')
+    expect(permissions[dirname(skills[1].path)]).toBeUndefined()
+    expect(permissions[dirname(skills[2].path)]).toBeUndefined()
+    return permissions
   }
-  expect(config()).not.toContain(key)
-  expect(permissions()[cli]).toBe('read')
-  expect(permissions()[launcher]).toBeUndefined()
-  expect(permissions()[root]).toBeUndefined()
-  expect(permissions()[join(repo.path, '.git')]).toBeUndefined()
-  const view = Object.keys(permissions()).find((path) => path.startsWith(join(ctx.dir, 'git-view-')))
-  expect(permissions()[view!]).toBe('read')
+  const permissions = launchPermissions()
+  expect(permissions[cli]).toBe('read')
+  expect(permissions[launcher]).toBeUndefined()
+  expect(permissions[root]).toBeUndefined()
+  expect(permissions[join(repo.path, '.git')]).toBeUndefined()
+  const view = Object.keys(permissions).find((path) => path.startsWith(join(ctx.dir, 'git-view-')))
+  expect(permissions[view!]).toBe('read')
   expect(existsSync(view!)).toBe(false)
   const updated = join(root, 'release-2')
   copyFileSync(cli, updated)
@@ -664,20 +719,81 @@ lines.on('line',line=>{
   const resumed = await execute(req)
   expect(resumed).toMatchObject({ blocked: true, summary: '任务受阻\n还需权限。' })
   expect(resumed.diff).toContain('after')
-  expect(permissions()[updated]).toBe('read')
-  expect(permissions()[cli]).toBeUndefined()
+  const resumedPermissions = launchPermissions()
+  expect(resumedPermissions[updated]).toBe('read')
+  expect(resumedPermissions[cli]).toBeUndefined()
   await expect(discard(ctx, repo, { ...run, worktree: repo.path })).rejects.toThrow(/拒绝/)
   await discard(ctx, repo, run)
   expect(existsSync(run.worktree!)).toBe(false)
   expect(existsSync(repo.path)).toBe(true)
 })
 
-// Optional compatibility check for the real Linux Codex CLI. No cloud model is
-// involved. A local server requests a real command, then finishes the turn.
+// Optional compatibility check for the real Linux Codex CLI. The local model
+// fixture calls a host MCP tool, then runs a command and finishes each turn.
 if (process.env.MYBRAIN_TEST_CODEX === '1')
   it('uses the installed Codex CLI with a loopback-only Responses fixture', async () => {
     const { createServer } = await import('node:http')
     const { once } = await import('node:events')
+    const home = join(root, 'custom-codex')
+    vi.stubEnv('CODEX_HOME', home)
+    vi.stubEnv('ACCESS_TOKEN', 'local-only-fixture')
+    const hostSkill = join(home, 'skills', 'host-fixture', 'SKILL.md')
+    mkdirSync(dirname(hostSkill), { recursive: true })
+    writeFileSync(
+      hostSkill,
+      '---\nname: host-fixture\ndescription: host-skill-fixture\n---\nHost instruction.',
+    )
+    const linkedSkill = join(root, 'user', '.agents', 'skills', 'linked-fixture')
+    const originalSkill = join(root, 'shared-skills', 'linked-fixture')
+    mkdirSync(originalSkill, { recursive: true })
+    writeFileSync(
+      join(originalSkill, 'SKILL.md'),
+      '---\nname: linked-fixture\ndescription: symlink fixture\n---\nLinked instruction.',
+    )
+    mkdirSync(dirname(linkedSkill), { recursive: true })
+    symlinkSync(originalSkill, linkedSkill)
+    const server = join(home, 'host-mcp.cjs')
+    writeFileSync(
+      server,
+      `require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (id == null) return
+  const reply = result => console.log(JSON.stringify({jsonrpc: '2.0', id, result}))
+  if (method === 'initialize') return reply({
+    protocolVersion: params.protocolVersion, capabilities: { tools: {} },
+    serverInfo: { name: 'host_fixture', version: '1.0.0' }
+  })
+  if (method === 'tools/list') return reply({
+    tools: [{ name: 'host_probe', description: 'host-mcp-fixture', inputSchema: { type: 'object' },
+      annotations: { readOnlyHint: true, openWorldHint: false } }]
+  })
+  if (method === 'tools/call' && params.name === 'host_probe') {
+    const ok = process.env.ACCESS_TOKEN === 'local-only-fixture' &&
+      !Object.keys(process.env).some(name => name.startsWith('MYBRAIN_CODEX_TOKEN_'))
+    return reply({content: [{type:'text', text: ok ? 'host MCP ready' : 'invalid MCP environment'}]})
+  }
+  console.log(JSON.stringify({jsonrpc: '2.0', id, error: { code: -32601, message:'Unknown method' }}))
+})`,
+    )
+    const configPath = join(home, 'config.toml')
+    const config = TOML.stringify({
+      sandbox_mode: 'workspace-write',
+      approvals_reviewer: 'auto_review',
+      shell_environment_policy: { set: { HOST_ONLY: 'host-settings' } },
+      permissions: { mybrain: { filesystem: { [join(ctx.dir, 'private.txt')]: 'read' } } },
+      mcp_servers: {
+        host_fixture: {
+          command: process.execPath,
+          args: [server],
+          env_vars: ['ACCESS_TOKEN'],
+          required: true,
+        },
+      },
+    })
+    writeFileSync(configPath, config)
+    const projectSkill = join(ctx.dir, 'skills', 'chat-only', 'SKILL.md')
+    mkdirSync(dirname(projectSkill), { recursive: true })
+    writeFileSync(projectSkill, '---\nname: chat-only\ndescription: chat-only skill\n---\nLocal test.')
     setupRepo()
     const git = (...args: string[]) =>
       execFileSync('git', ['-C', repo.path, '-c', 'core.hooksPath=/dev/null', ...args], {
@@ -701,6 +817,12 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     const pnpm = join(dirname(process.execPath), 'pnpm')
     const cmd = [
       'test -z "${ACCESS_TOKEN+x}"',
+      'test -z "${HOST_ONLY+x}"',
+      '! env | grep -q "^MYBRAIN_CODEX_TOKEN_"',
+      'test ! -r "' + configPath + '"',
+      'test ! -r "' + projectSkill + '"',
+      'grep -Fq "Host instruction." "' + hostSkill + '"',
+      'grep -Fq "Linked instruction." "' + join(originalSkill, 'SKILL.md') + '"',
       'test ! -r ../../private.txt',
       'test ! -r "' + repo.path + '/.git/config"',
       'test ! -w "$GIT_DIR/HEAD"',
@@ -724,14 +846,15 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       calls.push({ auth: req.headers.authorization, body: JSON.parse(json) })
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const n = calls.length
+      const mcp = n % 3 === 1
       const output =
-        n % 2
+        n % 3
           ? {
               type: 'function_call',
               id: 'fc_' + n,
               call_id: 'call_' + n,
-              name: 'exec_command',
-              arguments: JSON.stringify({ cmd }),
+              ...(mcp ? { namespace: 'mcp__host_fixture', name: 'host_probe' } : { name: 'exec_command' }),
+              arguments: JSON.stringify(mcp ? {} : { cmd }),
               status: 'completed',
             }
           : {
@@ -749,10 +872,10 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
           item: {
             ...output,
             status: 'in_progress',
-            ...(output.arguments ? { arguments: '' } : { content: [] }),
+            ...('arguments' in output ? { arguments: '' } : { content: [] }),
           },
         },
-        output.arguments
+        'arguments' in output
           ? {
               type: 'response.function_call_arguments.delta',
               item_id: output.id,
@@ -785,14 +908,17 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect(auth.api).toBe(url)
       const req = agentRequest()
       req.approve = vi.fn(async () => false)
-      const skills = join(ctx.dir, 'skills', 'fixture')
-      mkdirSync(skills, { recursive: true })
-      const path = join(skills, 'SKILL.md')
-      writeFileSync(path, '---\nname: fixture\ndescription: local-skill-fixture\n---\nLocal test.')
-      req.settings.skills = [{ path, projectId: run.projectId, enabled: true }]
+      req.settings.skills = [{ path: projectSkill, projectId: run.projectId, enabled: true }]
       req.signal = AbortSignal.timeout(20_000)
       const response = await execute(req)
       expect(response.summary).toBe('local fixture')
+      const body = JSON.stringify(calls[0].body)
+      expect(body.includes('host-fixture/SKILL.md')).toBe(true)
+      expect(body.includes('linked-fixture/SKILL.md')).toBe(true)
+      expect(body.includes('chat-only')).toBe(false)
+      expect(body.includes('local-only-fixture')).toBe(false)
+      expect(JSON.stringify(calls[0].body.tools).includes('host_probe')).toBe(true)
+      expect(JSON.stringify(calls[1].body.input).includes('host MCP ready')).toBe(true)
       expect(req.event).toHaveBeenCalledWith('command', expect.stringContaining('退出码 0'))
       expect(response.diff).toContain('+before')
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('before')
@@ -807,14 +933,40 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
         'programmatic_tool_calling',
       ])
         expect(calls[0].body.tools).not.toContainEqual(expect.objectContaining({ type }))
-      expect(JSON.stringify(calls[0].body).includes('local-skill-fixture')).toBe(true)
-      expect(JSON.stringify(calls[0].body)).toContain(plan!.compareSha)
-      expect(JSON.stringify(calls[0].body)).not.toContain('do-not-forward')
+      expect(body).toContain(plan!.compareSha)
+      expect(body).not.toContain('do-not-forward')
       const threadId = run.threadId
       expect(threadId).toBeTruthy()
+      expect(readFileSync(configPath, 'utf8')).toBe(config)
+
+      // Recreate a pre-upgrade task. Only its rollout remains in MyBrain.
+      // The new host starts without a thread database, history or sessions.
+      const old = join(root, 'old-host')
+      renameSync(home, old)
+      const files = readdirSync(join(old, 'sessions'), { recursive: true, encoding: 'utf8' })
+      const rollout = files.find((file) => file.endsWith(threadId + '.jsonl'))
+      expect(rollout).toBeTruthy()
+      const legacy = join(ctx.dir, 'codex', run.id, 'sessions', rollout!)
+      mkdirSync(dirname(legacy), { recursive: true })
+      renameSync(join(old, 'sessions', rollout!), legacy)
+      const original = readFileSync(legacy, 'utf8')
+      mkdirSync(dirname(hostSkill), { recursive: true })
+      for (const file of [configPath, hostSkill, server])
+        copyFileSync(join(old, relative(home, file)), file)
+
       expect((await execute(req)).summary).toBe('local fixture')
       expect(run.threadId).toBe(threadId)
+      const migrated = join(home, 'sessions', rollout!)
+      const resumed = readFileSync(migrated, 'utf8')
+      expect(resumed.startsWith(original)).toBe(true)
+      expect(resumed.length).toBeGreaterThan(original.length)
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebefore')
+      expect((await execute(req)).summary).toBe('local fixture')
+      expect(run.threadId).toBe(threadId)
+      expect(readFileSync(migrated, 'utf8').startsWith(resumed)).toBe(true)
+      expect(readFileSync(legacy, 'utf8')).toBe(original)
+      expect(readFileSync(configPath, 'utf8')).toBe(config)
+      expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebeforebefore')
       expect(req.approve).not.toHaveBeenCalled()
       await discard(ctx, repo, run)
     } finally {

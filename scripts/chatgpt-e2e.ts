@@ -196,6 +196,7 @@ try {
   assert.equal((await page.request.get(origin + '/api/personal/agent-auth/status')).status(), 404)
   await page.reload()
   await connected.waitFor()
+  await page.getByText(/项目授权仅供白龙.*对话中使用/).waitFor()
   mkdirSync('test-results', { recursive: true })
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
   await page.screenshot({ path: 'test-results/chatgpt.png', animations: 'disabled' })

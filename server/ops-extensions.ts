@@ -299,7 +299,8 @@ export const extensionTools: OpTool[] = [
   },
   {
     name: 'list_extensions',
-    description: '列出本机可信 Skill 和 MCP 工具目录。提供项目 ID 时也显示该项目当前授权。',
+    description:
+      '列出白龙对话可用的 Skill 和 MCP 工具目录。提供项目 ID 时也显示该项目当前授权。Codex 任务另用宿主配置。',
     schema: z.strictObject({ projectId: projectId.nullish() }),
     prepare(c, args) {
       const registry = catalog(c.ctx, false)
@@ -319,7 +320,8 @@ export const extensionTools: OpTool[] = [
   },
   {
     name: 'update_access',
-    description: '为指定项目增量授予或撤销 Skill 名和 MCP 服务的工具白名单。未提及的权限保持不变，需确认。',
+    description:
+      '为白龙对话增量授予或撤销指定项目的 Skill 和 MCP 工具权限。未提及的权限保持不变，需确认。不更改 Codex 配置。',
     schema: access,
     prepare: (c, args) => proposal(c, { kind: 'access', args }),
     apply: confirmChange,

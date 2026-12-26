@@ -73,10 +73,14 @@
 
 Worker 每次启动或继续任务时，都会从服务 PATH 的绝对目录解析 `codex`，给沙箱单独授予实际可执行文件的只读权限。Node 同目录下的单文件版 `pnpm` 也可用于任务，主机的依赖目录和包缓存不会随之共享。Linux 会先用任务权限运行 `git rev-parse --verify HEAD^{commit}` 自检，失败时不会把任务发送给模型。若出现 `bwrap: execvp …/codex`，请确认服务 PATH 中的 `codex` 指向原生程序或其符号链接。修复后在「执行记录」打开原任务并点击「继续执行」。无需开放整个用户目录或关闭沙箱。
 
+Worker 使用服务账号的 [`CODEX_HOME`](https://developers.openai.com/codex/config-advanced/#config-and-state-locations)，默认是该账号的 `~/.codex`。Codex 按自身规则加载主机上的 Skills 和 MCP。工作台的[项目授权](extensions.md#添加-skills-和-mcp)只供白龙对话使用。
+
+任务的订阅和沙箱配置只对本次进程生效，Worker 不覆盖主机上的 `config.toml`。执行期间禁用 Codex 的 hooks 和 `notify` 命令。沙箱允许只读访问主机上已启用的技能目录。确认派工前请检查主机上的扩展，尤其是能以服务账号权限运行程序或访问外部系统的 MCP 服务。命令沙箱的联网限制不约束这些服务。
+
 1. 项目绑定本地 Git 仓库后，在对话中输入「让 Codex 修复……并运行测试」，在对话卡核对目标、仓库、原事项、验收条件和共享资料后确认。优先复用已有事项。需要新建时，卡片会说明。任务可引用已允许分享的文档摘录和去元数据的 WebP 预览。
-2. Worker 从指定基线创建独立的 detached worktree。默认使用首次执行时的本地 HEAD，主仓库中未提交的修改不会进入任务。每个任务使用独立的 Codex Home，继续执行会重用工作树与线程。进程异常时请先核对现有状态。
-3. [Codex App Server](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) 通过标准输入输出通信，使用工作台的订阅授权。模型进程仅得到短期访问令牌，命令使用独立环境、工作树、临时目录、最小系统读取权限和项目技能目录。默认关闭联网，不允许无沙箱提权或额外主机目录访问。支持用户确认本轮沙箱联网和简单 MCP 确认。长任务单轮最多 45 分钟，令牌到期或外部服务异常后需手动继续。
-4. 只加载该项目已授权的技能元数据，匹配任务时再读取具体 SKILL.md。MCP 只启用所选工具，执行前重新核对本地清单。只安装可信的 MCP 服务和技能。管理者预设的 stdio 服务是本机程序，需独立限制其系统权限。需要复杂表单或浏览器跳转的 MCP 请求会被拒绝。
+2. Worker 从指定基线创建独立的 detached worktree。默认使用首次执行时的本地 HEAD，主仓库中未提交的修改不会进入任务。继续执行会重用工作树与会话。
+3. [Codex App Server](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) 通过标准输入输出通信，使用工作台的 ChatGPT 订阅授权。命令在独立环境和临时目录中运行，默认禁止联网。工作台拒绝无沙箱提权，允许你审批本轮沙箱联网和简单的 MCP 确认请求。需要复杂表单或浏览器跳转的 MCP 请求会被拒绝。每轮最长 45 分钟。
+4. 在「执行记录」中查看会话 ID、执行日志、待审批请求和任务结果。工作台只记录部分事件，Codex 自己管理会话历史。继续前请核对工作树，避免在工作台和其他 Codex 客户端同时继续同一会话。
 5. 「接受」保存工作树并标记任务已完成，不自动提交或合并。Diff 最多展示 512 KiB。可以在任务详情里的工作树路径运行下面的命令手动整合。放弃将删除该任务的工作树和未提交的修改，不影响原始仓库。
 
 ```sh
@@ -90,6 +94,12 @@ git diff --cached
 git commit
 ```
 
+### 在桌面端查找任务会话
+
+请确认 Worker 和 Codex 桌面端在同一主机上以同一系统账号运行，使用相同的 `CODEX_HOME`。任务会话的工作目录是独立工作树。桌面端可能按项目、来源或模型提供方[筛选会话](https://developers.openai.com/codex/app-server/)，因此共用目录也不保证任务会话自动出现在侧栏。工作台的审批和验收仍在「执行记录」中进行。
+
+旧版任务的会话文件保留在 MyBrain 数据目录的 `work/codex/<任务 ID>/` 下。升级后首次继续某个旧任务时，Worker 按需复制该会话到主机的 Codex 目录，保留原文件。未继续的任务不会批量迁移。
+
 ### 指定任务基线和对照
 
 可以说「以 PR #42 为基线，对比同仓库远端的 feature/login 分支，移植登录修复」。在事项的「交给 Codex」里也能展开「指定 Git 基线和对照」，将任务基线填为 `pr/42`，只读对照填为 `origin/feature/login`。两栏都支持本地分支、完整提交号和 `HEAD`。对话工具用 `baseRef` 和 `compareRef` 传递这些选择。核对确认卡上的引用和完整提交号，尤其留意哪个版本会成为修改起点。
@@ -102,4 +112,4 @@ git commit
 
 `MYBRAIN_TEST_BASH=1 pnpm test` 会实际启动 bubblewrap，在临时仓库验证筛选、只读保护、管道、超时和输出限制。普通测试会检查沙箱不可用时停止执行。
 
-`pnpm exec vitest run tests/agent.test.ts tests/chat-safety.test.ts tests/ops-*.test.ts` 使用临时仓库、模拟身份和隔离数据库。`pnpm e2e` 还会在浏览器中模拟授权拒绝、重试、跨回环域名返回和断开连接。额外运行 `MYBRAIN_TEST_CODEX=1 pnpm exec vitest run tests/agent.test.ts`，会启动真实 Codex CLI 并连接本机模拟 Responses 服务，在首次执行和恢复线程时实际读写临时工作树，检查命令无法读取模拟令牌和工作树外的私有文件。两组测试均不使用个人账户或真实额度。
+`pnpm exec vitest run tests/agent.test.ts tests/chat-safety.test.ts tests/ops-*.test.ts` 使用临时仓库、模拟身份和隔离数据库。`pnpm e2e` 还会在浏览器中模拟授权拒绝、重试、跨回环域名返回和断开连接，并检查任务会话 ID 和工作树的实时显示。额外运行 `MYBRAIN_TEST_CODEX=1 pnpm exec vitest run tests/agent.test.ts`，会在临时 `CODEX_HOME` 启动真实 Codex CLI，连接本机模拟 Responses 和 MCP 服务。测试覆盖主机技能读取、工具加载、首次执行和会话恢复，检查沙箱命令无法读取模拟令牌和工作树外的私有文件。两组测试均不使用个人账户或真实额度。

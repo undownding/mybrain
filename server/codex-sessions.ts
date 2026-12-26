@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { type FileHandle, lstat, open, readdir, realpath } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, sep } from 'node:path'
+import { codexHome } from './codex-home.ts'
 import type { Repo, Space } from './contracts.ts'
 import { all, one, settings, tx, write } from './db.ts'
 import { discoverGit, githubSlug } from './discovery-git.ts'
@@ -92,7 +92,7 @@ async function matchRepo(cwd: unknown, roots: Checkouts) {
 // A resumed rollout can have an old creation date. Bound the directory walk
 // but prioritize by modification time and check the completion time separately.
 async function recentFiles(since: number) {
-  const root = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions')
+  const root = join(codexHome(), 'sessions')
   if (!(await lstat(root)).isDirectory()) throw Error('会话目录不可用')
   const files: { path: string; at: number }[] = []
   let truncated = false
@@ -151,6 +151,9 @@ async function readHeader(
     !isAbsolute(meta.cwd) ||
     meta.cwd.length > 4096 ||
     /[\x00-\x1f]/.test(meta.cwd) ||
+    // MyBrain threads already have their own reviewed run summaries. Never
+    // re-import them through host history (including from a different space).
+    meta.originator === 'MyBrain' ||
     meta.forked_from_id ||
     meta.source === 'subagent' ||
     meta.source?.subagent
