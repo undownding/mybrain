@@ -156,6 +156,20 @@ try {
     await page.getByText(work, { exact: true }).waitFor()
     assert.deepEqual((await snapshot(page)).repos, after.repos)
 
+    // The quick chat is itself a dialog. Escape should only dismiss the repository list.
+    await page.getByRole('button', { name: '新建', exact: true }).click()
+    await dialog.getByRole('button', { name: '项目对话' }).click()
+    await draft.fill('快速对话草稿')
+    await page.getByRole('button', { name: '已绑定 1 个仓库' }).click()
+    const detail = page.locator('dialog[open] dialog[open]')
+    await detail.getByText(work, { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
+    await detail.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('dialog[open]').count(), 1, '查看仓库后应保留快速对话')
+    assert.equal(await draft.inputValue(), '快速对话草稿')
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+
     await page.goto(address + '/#settings')
     const switcher = page.getByRole('switch', { name: 'Codex 自动发现项目' })
     await switcher.click()

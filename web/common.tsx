@@ -98,7 +98,9 @@ export function Modal({
     <dialog
       className={wide ? 'wide' : ''}
       ref={ref}
-      onCancel={onClose}
+      onCancel={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
