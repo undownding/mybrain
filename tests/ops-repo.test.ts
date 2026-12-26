@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { diffTree } from '../server/agent-git.ts'
+import { checkedActivityError } from '../server/chat-activity.ts'
 import { bindOperations, chatTools, decide } from '../server/chat-tools.ts'
 import type { Repo, Run, Space } from '../server/contracts.ts'
 import { one, openSpace, write } from '../server/db.ts'
@@ -256,4 +257,98 @@ it('两个会话同时确认时，后一个操作会基于实际分支重新验�
   expect(results.map((r) => r.state)).toEqual(['applied', 'failed'])
   expect(await git('branch', '--show-current')).toBe('fix/banner')
   expect(await git('status', '--porcelain')).toBe('')
+})
+
+it('整批预览大型提交，源码调用和模拟凭据可审阅，点击前复核最后一个文件', async () => {
+  const files = new Map([
+    ['agent.ts', 'const token = ' + 'await accessToken(ctx)\n'],
+    [
+      'ops.test.ts',
+      "const example = 'access_token = example-test'\nconst edit = { content: 'api_key = sensitive' }\n",
+    ],
+    ...Array.from({ length: 30 }, (_, i): [string, string] => [
+      'module-' + i + '.ts',
+      'export const value = ' + i + '\n' + '// comments\n'.repeat(420) + '// end ' + i + '\n',
+    ]),
+  ])
+  for (const [path, content] of files) writeFileSync(join(repo, path), content)
+  for (const path of ['agent.ts', 'ops.test.ts']) {
+    expect(await session().ask('read_file', { path })).toMatchObject({ text: files.get(path) })
+  }
+  const propose = () => session().propose('commit_changes', { paths: [...files.keys()], message: '整合' })
+  const stale = await propose()
+  expect(stale.card.detail.length).toBeGreaterThan(126299)
+  expect(stale.card.detail.match(/^diff --git /gm)).toHaveLength(files.size)
+  expect(stale.card.detail).toContain('+// end 29')
+  expect(await git('diff', '--cached')).toBe('')
+  writeFileSync(join(repo, 'module-29.ts'), 'drift')
+  expect((await stale.click()).state).toBe('failed')
+  writeFileSync(join(repo, 'module-29.ts'), files.get('module-29.ts')!)
+  const fresh = await propose()
+  expect((await fresh.click()).state).toBe('applied')
+  expect(await git('status', '--porcelain')).toBe('')
+  expect(await git('show', 'HEAD:module-29.ts')).toContain('// end 29')
+})
+
+it('超限不截断、不出卡、不修改索引', async () => {
+  writeFileSync(join(repo, 'large.ts'), '字'.repeat(174760))
+  const result = await session().ask('commit_changes', { paths: ['large.ts'], message: 'too large' })
+  expect(result).toMatchObject({ error: expect.stringContaining('512 KiB') })
+  expect(one(ctx, 'SELECT id FROM chat_operations')).toBeUndefined()
+  expect(await git('diff', '--cached')).toBe('')
+})
+
+it('疑似凭据报告路径、行号和原因，新增、修改和删除均不在卡片中泄漏值', async () => {
+  const path = 'settings.test.ts'
+  const marker = 'private-data-not-for-cards'
+  const secret = 'api_key = ' + marker
+  const sample = "const example = 'api_key = sensitive'"
+  const source = 'const token = ' + 'await accessToken(ctx)\n' + sample + '\nconst ' + secret + '\n'
+  writeFileSync(join(repo, path), source)
+  const args = { paths: [path], message: 'check' }
+  for (const result of [
+    await session().ask('read_file', { path, offset: 100 }),
+    await session().ask('commit_changes', args),
+    await session().ask('write_file', { path, content: source }),
+  ]) {
+    expect(result).toMatchObject({ error: expect.stringContaining('settings.test.ts 第 3 行') })
+    expect((result as { [checkedActivityError]: string })[checkedActivityError]).toContain(
+      'settings.test.ts 第 3 行',
+    )
+    expect(JSON.stringify(result)).not.toContain(marker)
+  }
+  await git('add', '--', path)
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture')
+  writeFileSync(join(repo, path), sample + '\n')
+  const result = await session().ask('commit_changes', args)
+  expect(result).toMatchObject({ error: expect.stringContaining('原文 settings.test.ts 第 3 行') })
+  expect(JSON.stringify(result)).not.toContain(marker)
+  expect(one(ctx, 'SELECT id FROM chat_operations')).toBeUndefined()
+})
+
+it('源码规则不会放行聊天凭据、仿冒样例、测试中的真格式令牌或注入路径', async () => {
+  const { checkText, checkRepoPatch } = await import('../server/repo-safety.ts')
+  const { hasCredential } = await import('../server/chat-safety.ts')
+  const example = "const edit = {content: 'api_key = sensitive'}"
+  expect(hasCredential(example)).toBe(true)
+  expect(() => checkText(example, 'production.ts')).toThrow('凭据')
+  expect(() => checkText(example, 'settings.test.ts')).not.toThrow()
+  const marker = 'sk-proj-' + 'A'.repeat(30)
+  for (const value of [
+    example.replace('sensitive', 'sensitive-changed'),
+    example + ' // ' + marker,
+    'const token = ' + JSON.stringify(marker),
+    'const token = ' + 'await read("' + marker + '")',
+  ]) {
+    expect(() => checkText(value, 'settings.test.ts')).toThrow('凭据')
+    expect(() => checkText(value, marker)).toThrow('受保护文件')
+  }
+  const deleted = [
+    '--- a/config.ts',
+    '+++ /dev/null',
+    '@@ -8,2 +0,0 @@',
+    '-const token =',
+    '-  "example-secret"',
+  ].join('\n')
+  expect(() => checkRepoPatch(deleted)).toThrow('原文 config.ts 第 8 行')
 })

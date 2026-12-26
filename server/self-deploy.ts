@@ -48,6 +48,7 @@ async function recheck(host: Host, approved: Target) {
   const actual = await host.inspect()
   if (
     actual.revision !== approved.revision ||
+    (approved.branch !== undefined && actual.branch !== approved.branch) ||
     actual.previous !== approved.previous ||
     actual.fingerprint !== approved.fingerprint
   )
@@ -75,14 +76,16 @@ export function deploymentQueue(file: string, host: Host) {
   db.exec(`CREATE TRIGGER IF NOT EXISTS record_phase AFTER UPDATE OF phase ON deployments
     BEGIN INSERT INTO progress VALUES(NEW.id,NEW.phase,NEW.updated); END;`)
   function status(id?: string) {
-    const fields = 'SELECT id,revision,previous,phase,updated FROM deployments'
+    const fields = 'SELECT id,revision,previous,phase,updated,active FROM deployments'
     const job =
       id === undefined
         ? db.prepare(fields + ' ORDER BY rowid DESC LIMIT 1').get()
         : db.prepare(fields + ' WHERE id=?').get(id)
     if (!job) return { message: '没有找到部署任务。' }
+    const { active, ...details } = job
     return {
-      ...job,
+      ...details,
+      finished: active === null,
       progress: db.prepare('SELECT phase,at FROM progress WHERE id=? ORDER BY rowid').all(job.id),
     }
   }
@@ -166,6 +169,8 @@ const userEnv = {
   HOME: home,
   PATH: process.env.PATH,
   GIT_NO_LAZY_FETCH: '1',
+  GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_ALLOW_PROTOCOL: '',
   XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
   DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
 }

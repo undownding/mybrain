@@ -79,3 +79,32 @@
     min-height: 36px;
   }
 }
+.chatOperation[data-tool='rebuild_and_deploy_self'][data-state='applied'] .operationHead span {
+  color: var(--secondary);
+}
+.chatOperation:is([data-tool='commit_changes'], [data-tool='write_files'], [data-tool='push_changes'])
+  p:not(.operationResult) {
+  font-family: ui-monospace, monospace;
+  tab-size: 2;
+}
+.commitReview {
+  margin-top: 8px;
+}
+.commitReview .diffFile button {
+  min-height: 44px;
+  padding: 8px;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.commitReview bdi,
+.commitReview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.commitReview pre {
+  max-height: min(480px, 50dvh);
+  overflow: auto;
+  padding: 8px;
+  background: var(--canvas);
+  outline-offset: -3px;
+}

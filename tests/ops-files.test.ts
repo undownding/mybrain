@@ -5,6 +5,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -19,6 +20,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { bindOperations, chatTools, decide } from '../server/chat-tools.ts'
 import type { Space } from '../server/contracts.ts'
 import { openSpace, write } from '../server/db.ts'
+import { publishFiles } from '../server/file-batch.ts'
 
 let root: string, repo: string, ctx: Space
 const file = (name: string) => join(repo, name)
@@ -38,9 +40,9 @@ function session(scope = 'p') {
     cards: () => bindOperations(ctx, scope, userId, randomUUID()),
   }
 }
-async function propose(args: object) {
+async function propose(args: object, tool = 'write_file') {
   const { ask, cards } = session()
-  expect(await ask('write_file', args)).toMatchObject({ state: 'pending' })
+  expect(await ask(tool, args)).toMatchObject({ state: 'pending' })
   const [card] = cards()
   return {
     card,
@@ -196,4 +198,140 @@ it('提交前重新核对原文、分支和路径，保留并发修改', async (
   symlinkSync(root, file('src'))
   expect((await dirChanged.click()).state).toBe('failed')
   expect(existsSync(join(root, 'new'))).toBe(false)
+})
+
+const banner = [
+  { path: source, oldText: 'ok', content: 'banner' },
+  { path: 'src/banner.test.ts', content: 'test banner\nnext line' },
+]
+
+it('Banner 一张卡显示逐文件完整改动，只写一次且保留执行权限', async () => {
+  const { card, click } = await propose({ files: banner }, 'write_files')
+  expect(card.detail).toContain(
+    '--- a/src/check.sh\n+++ b/src/check.sh\n@@ -2,1 +2,1 @@\n-echo ok\n+echo banner',
+  )
+  expect(card.detail).toContain(
+    '--- /dev/null\n+++ b/src/banner.test.ts\n@@ -0,0 +1,2 @@\n+test banner\n+next line\n\\ No newline at end of file',
+  )
+  expect(readFileSync(file(source), 'utf8')).toBe(initial)
+  expect(existsSync(file(banner[1].path))).toBe(false)
+  const mode = statSync(file(source)).mode
+  const result = await click()
+  expect(result.state, result.result).toBe('applied')
+  expect(JSON.parse(result.result!)).toMatchObject({
+    repoId: 'r',
+    paths: [source, banner[1].path],
+    branch: 'main',
+    revision: (await git('rev-parse', 'HEAD')).stdout.trim(),
+    contentsDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+  })
+  const written = statSync(file(source))
+  expect((await click()).state).toBe('applied')
+  expect(statSync(file(source)).ino).toBe(written.ino)
+  expect(written.mode).toBe(mode)
+  expect(readFileSync(file(source), 'utf8')).toBe('#!/bin/bash\necho banner\n')
+  expect(readFileSync(file(banner[1].path), 'utf8')).toBe(banner[1].content)
+  expect((await git('diff', '--cached')).stdout).toBe('')
+})
+
+it('同轮连续的单文件提议自动合为一张卡，后续文件预览失败时撤下整组', async () => {
+  const batch = session()
+  for (const file of banner) expect(await batch.ask('write_file', file)).toMatchObject({ state: 'pending' })
+  const cards = batch.cards()
+  expect(cards.map((card) => card.tool)).toEqual(['write_files'])
+  expect(cards[0].detail).toContain('+echo banner')
+  expect(cards[0].detail).toContain('+test banner')
+  for (const invalid of [
+    { ...banner[1], oldText: 'missing' },
+    { ...banner[1], runId: 'wrong' },
+    { ...banner[1], content: 'x'.repeat(33000) },
+  ]) {
+    const failed = session()
+    expect(await failed.ask('write_file', banner[0])).toMatchObject({ state: 'pending' })
+    expect(await failed.ask('write_file', invalid)).toHaveProperty('error')
+    expect(failed.cards()).toHaveLength(0)
+  }
+  expect(readFileSync(file(source), 'utf8')).toBe(initial)
+  expect(existsSync(file(banner[1].path))).toBe(false)
+})
+
+it('整组检查路径、内容和基线，取消或任一文件漂移时不改动其他文件', async () => {
+  const { ask, cards } = session()
+  for (const extra of [
+    banner[0],
+    { ...banner[1], path: '../wrong' },
+    { ...banner[1], path: 'ignored.localdata' },
+    { ...banner[1], runId: 'wrong' },
+    { ...banner[1], content: 'api_key = sensitive' },
+    { ...banner[1], oldText: 'not found' },
+  ])
+    expect(await ask('write_files', { files: [banner[0], extra] })).toHaveProperty('error')
+  expect(cards()).toHaveLength(0)
+  const cancelled = await propose({ files: banner }, 'write_files')
+  expect((await cancelled.click('reject')).state).toBe('rejected')
+  expect((await cancelled.click()).state).toBe('rejected')
+  expect(existsSync(file(banner[1].path))).toBe(false)
+  for (const field of ['path', 'content']) {
+    const changed = await propose({ files: banner }, 'write_files')
+    write(
+      ctx,
+      "UPDATE chat_operations SET payload=json_set(payload,?,'src/changed') WHERE id=?",
+      '$.a.files[1].' + field,
+      changed.card.id,
+    )
+    expect((await changed.click()).state).toBe('failed')
+    expect(readFileSync(file(source), 'utf8')).toBe(initial)
+    expect(existsSync(file(banner[1].path))).toBe(false)
+    expect(existsSync(file('src/changed'))).toBe(false)
+  }
+  const stale = await propose({ files: banner }, 'write_files')
+  writeFileSync(file(banner[1].path), 'other')
+  expect((await stale.click()).state).toBe('failed')
+  expect(readFileSync(file(source), 'utf8')).toBe(initial)
+  expect(readFileSync(file(banner[1].path), 'utf8')).toBe('other')
+})
+
+it('发布最后一个文件失败或写后复核失败时恢复原文件并撤回新增文件', async () => {
+  const dir = file('src')
+  const parent = statSync(dir)
+  const edits = () => [
+    { dir, parent, path: source, original: statSync(file(source)), before: initial, content: 'new' },
+    { dir, parent, path: 'src/new.ts', content: 'created' },
+  ]
+  const inode = statSync(file(source)).ino
+  writeFileSync(file('src/taken'), 'other')
+  await expect(
+    publishFiles([...edits(), { dir, parent, path: 'src/taken', content: 'later' }], async () => {}),
+  ).rejects.toThrow('已撤销')
+  expect(readFileSync(file('src/taken'), 'utf8')).toBe('other')
+  expect(readFileSync(file(source), 'utf8')).toBe(initial)
+  expect(readdirSync(dir).sort()).toEqual(['check.sh', 'taken'])
+  await expect(
+    publishFiles(edits(), async () => {
+      throw new Error('基线已变化')
+    }),
+  ).rejects.toThrow('已撤销')
+  expect(readFileSync(file(source), 'utf8')).toBe(initial)
+  expect(statSync(file(source)).ino).toBe(inode)
+  expect(readdirSync(dir).sort()).toEqual(['check.sh', 'taken'])
+})
+
+it('回滚时遇到外部写入不覆盖，保留原件并明确报告需核对', async () => {
+  const dir = file('src')
+  const edit = {
+    dir,
+    parent: statSync(dir),
+    path: source,
+    original: statSync(file(source)),
+    before: initial,
+    content: 'changed',
+  }
+  await expect(
+    publishFiles([edit], async () => {
+      writeFileSync(file(source), 'other writer')
+    }),
+  ).rejects.toThrow('无法安全回滚')
+  expect(readFileSync(file(source), 'utf8')).toBe('other writer')
+  const backup = readdirSync(dir).find((name) => name.endsWith('.original'))
+  expect(readFileSync(join(dir, backup!), 'utf8')).toBe(initial)
 })

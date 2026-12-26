@@ -5,16 +5,30 @@ import type { ChatOperation, Space } from './contracts.ts'
 import type { OpContext, OpTool } from './ops-types.ts'
 import { all, one, write, tx, settings } from './db.ts'
 import { assertNoCredential, hasCredential, promptData } from './chat-safety.ts'
+import { checkedActivityError } from './chat-activity.ts'
+import { checkRepoPatch, checkText, RepoCheckError } from './repo-safety.ts'
 import { invalid } from './ext-policy.ts'
 import { workspaceTools } from './ops-workspace.ts'
 import { executionTools } from './ops-execution.ts'
 import { evidenceTools } from './ops-evidence.ts'
 import { extensionTools } from './ops-extensions.ts'
 import { reminderTools } from './ops-reminders.ts'
-import { selfDeployTools, selfScope } from './ops-self-deploy.ts'
+import { deploymentReceipt, selfDeployTools, selfScope } from './ops-self-deploy.ts'
 import { fileTools } from './ops-files.ts'
 import { repoTools } from './ops-repo.ts'
-import { commitChanges } from './ops-commit.ts'
+import { commitChanges, maxPatchBytes } from './ops-commit.ts'
+import { pushChanges } from './ops-push.ts'
+import {
+  commit,
+  deploy,
+  following,
+  isRelease,
+  isWrite,
+  push,
+  requestedSteps,
+  stepNames,
+} from './release-intent.ts'
+import { nextPreview, releasePlan, releaseResult, verifySource, type Proposal } from './release-flow.ts'
 
 export type ChatToolSession = {
   savedMemo?: import('./memos.ts').MemoReceipt
@@ -38,6 +52,7 @@ const tools: OpTool[] = [
   ...fileTools,
   ...repoTools,
   commitChanges,
+  pushChanges,
 ]
 const registry = new Map(tools.map((t) => [t.name, t]))
 if (registry.size !== tools.length) throw Error('工作台工具重名')
@@ -45,6 +60,8 @@ const labels: Record<string, string> = {
   list_files: '查看仓库目录',
   read_file: '读取仓库文件',
   write_file: '预览文件修改',
+  write_files: '合并预览文件修改',
+  push_changes: '核对远端与全部待推提交',
   bash: '检查仓库与命令输出',
   switch_branch: '核对本地分支切换',
   commit_changes: '核对本地提交差异',
@@ -117,7 +134,10 @@ const lifetime = 24 * 3600_000
 const fields = 'id,tool,title,detail,state,result,createdAt,updatedAt'
 function safe(value: unknown) {
   const raw = typeof value === 'string' ? value : JSON.stringify(value ?? '已完成')
-  return hasCredential(raw) ? '内容可能含有凭据，已隐藏。' : raw.slice(0, 8000)
+  if (hasCredential(raw)) return '内容可能含有凭据，已隐藏。'
+  if (raw.length > 8000 && value && typeof value === 'object' && 'paths' in value && 'message' in value)
+    return JSON.stringify({ message: value.message })
+  return raw.slice(0, 8000)
 }
 function publicError(e: unknown) {
   const code = (e as { statusCode?: number })?.statusCode
@@ -163,7 +183,10 @@ function cleanup(ctx: Space) {
   )
   write(
     ctx,
-    "UPDATE chat_operations SET state='failed',payload='null',result='操作曾被中断，请核对实际状态。',updatedAt=? WHERE state='running' AND updatedAt<?",
+    `UPDATE chat_operations
+     SET state=CASE WHEN result IS NULL THEN 'failed' ELSE 'applied' END,
+         payload='null',result=coalesce(result,'操作曾被中断，请核对实际状态，勿直接重试。'),updatedAt=?
+     WHERE state='running' AND updatedAt<?`,
     now,
     now - 1800000,
   )
@@ -206,6 +229,7 @@ export function withOperations<T extends { id: string | number }>(
       " 'today' AND replyId IN (SELECT value FROM json_each(?)) ORDER BY rowid",
     JSON.stringify(messages.map((m) => String(m.id))),
   )
+  for (const row of rows) exposeOffer(row)
   const groups = Map.groupBy(rows, (row) => row.replyId)
   return messages.map((m) => {
     const operations = groups.get(String(m.id))?.map(({ replyId, ...op }) => op)
@@ -288,6 +312,50 @@ export function toolContext(ctx: Space, scope: string) {
   )
 }
 
+function exposeOffer(op: ChatOperation) {
+  if (
+    op.tool === commit &&
+    op.state === 'applied' &&
+    op.result?.startsWith('{') &&
+    op.createdAt >= Date.now() - lifetime
+  ) {
+    try {
+      if (JSON.parse(op.result).offerPush === true) op.canPreviewPush = true
+    } catch {
+      // Older, truncated receipts cannot authorize a new preview.
+    }
+  }
+}
+
+function insertCard(c: OpContext, name: string, plan: Proposal, replyId: string | null = null) {
+  const { title, detail, payload } = plan
+  const packed = JSON.stringify(payload)
+  const limit = name === commit ? maxPatchBytes + 24000 : 24000
+  if (!packed || packed.length > 100000 || detail.length > limit || title.length > 500)
+    invalid('操作过大，请缩小范围后重试。')
+  if (/[\u202a-\u202e\u2066-\u2069]/u.test(title + detail)) invalid('目标含方向控制字符，请手动核对。')
+  if (name === commit || isWrite(name)) checkRepoPatch(title + ' ' + detail, '确认卡')
+  else assertNoCredential(title + ' ' + detail)
+  const id = randomUUID()
+  const now = Date.now()
+  write(
+    c.ctx,
+    `INSERT INTO chat_operations(id,scope,owner,replyId,tool,title,detail,payload,state,createdAt,updatedAt)
+     VALUES(?,?,?,?,?,?,?,?,'pending',?,?)`,
+    id,
+    c.scope,
+    String(c.userId),
+    replyId,
+    name,
+    title,
+    detail,
+    packed,
+    now,
+    now,
+  )
+  return id
+}
+
 export function chatTools(
   ctx: Space,
   scope: string,
@@ -297,7 +365,21 @@ export function chatTools(
 ): ChatToolSession {
   const c: OpContext = { ctx, scope, userId, text, now: Date.now() }
   const seen = new Map<string, unknown>()
+  const steps = requestedSteps(text)
+  let draft: { id: string; repoId: string; files: unknown[] } | undefined
+  let releasePending = false
+  function failedProposal(name: string, error: string) {
+    if (draft && isWrite(name)) {
+      write(ctx, "DELETE FROM chat_operations WHERE id=? AND replyId IS NULL AND state='pending'", draft.id)
+      draft = undefined
+      releasePending = false
+      for (const key of seen.keys()) if (key.startsWith('write_file')) seen.delete(key)
+      error += ' 本轮写入预览已撤下，请用 write_files 重新提交完整修改。'
+    }
+    return { error }
+  }
   let count = 0
+  let proposals = Promise.resolve()
   return {
     definitions: selfScope(c)
       ? definitions
@@ -305,71 +387,135 @@ export function chatTools(
     get savedMemo() {
       return c.savedMemo
     },
-    async invoke(name, input) {
-      const tool = registry.get(name)
-      if (!tool || !valid() || !current(c)) return { error: '工具不可用或上下文已失效' }
-      if (++count > 24) return { error: '本轮工具调用已达上限' }
-      if (JSON.stringify(input ?? null).length > 32000) return { error: '工具参数过长' }
-      const parsed = tool.schema.strict().safeParse(input)
-      if (!parsed.success)
-        return { error: '参数无效', fields: parsed.error.issues.slice(0, 5).map((e) => e.path.join('.')) }
-      const key = name + JSON.stringify(parsed.data)
-      if (seen.has(key)) return seen.get(key)
-      try {
-        if (/[\u202a-\u202e\u2066-\u2069]/u.test(key)) invalid('参数中含方向控制字符，请核对后重试。')
-        assertNoCredential(key)
-        const plan = await tool.prepare(c, parsed.data)
-        if (!valid() || !current(c)) return { error: '对话已重置' }
-        if ('data' in plan) {
-          const data = plan.data
-          if (hasCredential(JSON.stringify(data ?? null))) return { error: '结果含敏感内容，未返回模型' }
-          remember(c, name, data)
-          if (tool.apply) seen.set(key, data)
-          return data
-        }
-        if (!tool.apply) invalid('该工具不能提交变更')
-        const { title, detail, payload } = plan
-        const packed = JSON.stringify(payload)
-        if (!packed || packed.length > 100000 || detail.length > 24000 || title.length > 500)
-          invalid('操作过大，请拆分后重试。')
-        if (/[\u202a-\u202e\u2066-\u2069]/u.test(title + detail))
-          invalid('目标含方向控制字符，请手动核对。')
-        assertNoCredential(title + ' ' + detail)
-        const id = randomUUID(),
-          now = Date.now()
-        const result = tx(ctx, () => {
-          write(
-            ctx,
-            `INSERT INTO chat_operations(id,scope,owner,tool,title,detail,payload,state,createdAt,updatedAt)
-        VALUES(?,?,?,?,?,?,?,'pending',?,?)`,
-            id,
-            scope,
-            String(userId),
-            name,
-            title,
-            detail,
-            packed,
-            now,
-            now,
-          )
-          return { state: 'pending', title, message: '已在当前对话生成确认卡，用户确认前未执行。' }
-        })
-        seen.set(key, result)
-        return result
-      } catch (e) {
-        return { error: publicError(e) }
-      }
+    invoke(name, input) {
+      // Keep one draft even if the caller issues parallel tool calls.
+      if (!isRelease(name) && name !== 'run_action') return invoke(name, input)
+      const result = proposals.then(() => invoke(name, input))
+      proposals = result.then(
+        () => {},
+        () => {},
+      )
+      return result
     },
+  }
+
+  async function invoke(name: string, input: unknown) {
+    let tool = registry.get(name)
+    if (!tool || !valid() || !current(c)) return { error: '工具不可用或上下文已失效' }
+    if (++count > 24) return failedProposal(name, '本轮工具调用已达上限')
+    if (JSON.stringify(input ?? null).length > 32000) return failedProposal(name, '工具参数过长')
+    const parsed = tool.schema.strict().safeParse(input)
+    if (!parsed.success)
+      return {
+        ...failedProposal(name, '参数无效'),
+        fields: parsed.error.issues.slice(0, 5).map((e) => e.path.join('.')),
+      }
+    const key = name + JSON.stringify(parsed.data)
+    if (seen.has(key)) return seen.get(key)
+    try {
+      if (/[\u202a-\u202e\u2066-\u2069]/u.test(key)) invalid('参数中含方向控制字符，请核对后重试。')
+      if (isWrite(name)) {
+        const { repoId, ...edit } = parsed.data
+        const files = (name === 'write_file' ? [edit] : edit.files) as {
+          path: string
+          content: string
+          oldText?: string
+        }[]
+        assertNoCredential(JSON.stringify([repoId, ...files.map((file) => file.path)]))
+        for (const file of files) {
+          checkText(file.content, file.path)
+          if (file.oldText) checkText(file.oldText, file.path)
+        }
+      } else assertNoCredential(key)
+      if (name === push && !steps.includes(push)) invalid('本轮没有明确要求推送。请保留未推送状态。')
+      if ((name === push || name === deploy) && steps.length && steps[0] !== name)
+        invalid('请先预览' + stepNames[steps[0]] + '，成功后再单独确认后续操作。')
+      const acceptance = name === 'run_action' && parsed.data.action === 'accept'
+      if ((isRelease(name) || acceptance) && releasePending && !(isWrite(name) && draft))
+        invalid('本轮已有待确认步骤，请核对原卡。不要并列创建依赖它的操作。')
+      let args = parsed.data
+      let edits: unknown[] | undefined
+      if (isWrite(name)) {
+        const { repoId, ...file } = args
+        edits = name === 'write_file' ? [file] : (file.files as unknown[])
+        // Coalesce legacy per-file calls only before the assistant reply
+        // becomes visible. Never amend an already presented proposal.
+        if (draft) {
+          if (repoId !== draft.repoId) invalid('不能将不同仓库的修改合为一次确认。')
+          name = 'write_files'
+          tool = registry.get(name)!
+          edits = [...draft.files, ...edits]
+          args = tool.schema.parse({ repoId, files: edits })
+        }
+      }
+      let plan = await tool.prepare(c, args)
+      if (!valid() || !current(c)) return { error: '对话已重置' }
+      // A live no-op has no push button. A requested deployment still
+      // needs its own preview tied to that exact, verified revision.
+      if (name === push && steps.includes(deploy) && 'data' in plan) {
+        const checked = plan.data as Parameters<typeof nextPreview>[2] & { upToDate?: boolean }
+        if (!checked.upToDate) invalid('无法核对远端，已停止。')
+        const next = await nextPreview(c, [deploy], checked)
+        if (!valid() || !current(c)) return { error: '对话已重置' }
+        name = next.tool
+        plan = { ...next.plan, detail: checked.message + '\n' + next.plan.detail }
+      }
+      if ('data' in plan) {
+        const data = plan.data
+        // The complete source was checked before pagination. Re-scanning a
+        // serialized fragment loses its path, string boundaries and syntax.
+        const metadata =
+          name === 'read_file'
+            ? { ...(data as object), text: undefined }
+            : name === 'get_run'
+              ? { ...(data as object), diff: undefined }
+              : data
+        if (hasCredential(JSON.stringify(metadata ?? null))) return { error: '结果含敏感内容，未返回模型' }
+        remember(c, name, data)
+        if (tool.apply) seen.set(key, data)
+        return data
+      }
+      if (!tool.apply) invalid('该工具不能提交变更')
+      const integrate = acceptance && !!args.integration
+      const remaining =
+        integrate || (name === commit && args.runId && steps[0] !== commit) ? steps : following(name, steps)
+      const card =
+        isWrite(name) || name === commit || name === push || integrate ? releasePlan(plan, remaining) : plan
+      const id = tx(ctx, () => {
+        if (edits && draft) {
+          const removed = write(
+            ctx,
+            "DELETE FROM chat_operations WHERE id=? AND replyId IS NULL AND state='pending'",
+            draft.id,
+          )
+          if (!removed.changes) invalid('预览已送达，请重新核对。')
+        }
+        return insertCard(c, name, card)
+      })
+      if (edits) draft = { id, repoId: args.repoId as string, files: edits }
+      if (isRelease(name) || acceptance) releasePending = true
+      const result = {
+        state: 'pending',
+        title: card.title,
+        message: '已在当前对话生成确认卡，用户确认前未执行。',
+        ...(remaining.length && { following: remaining.map((s) => stepNames[s]) }),
+      }
+      seen.set(key, result)
+      return result
+    } catch (e) {
+      const failure = failedProposal(name, publicError(e))
+      return e instanceof RepoCheckError ? { ...failure, [checkedActivityError]: failure.error } : failure
+    }
   }
 }
 
-const decision = z.strictObject({
+const address = z.strictObject({
   id: z.string().uuid(),
   scope: z.string().min(1).max(128),
-  decision: z.enum(['confirm', 'reject']),
 })
-export async function decide(ctx: Space, input: unknown) {
-  const { id, scope, decision: choice } = decision.parse(input)
+const decision = address.extend({ decision: z.enum(['confirm', 'reject', 'preview_push']) })
+
+function locate(ctx: Space, { id, scope }: z.infer<typeof address>) {
   const op = one<Stored>(
     ctx,
     'SELECT * FROM chat_operations WHERE id=? AND scope=? AND replyId IS NOT NULL',
@@ -377,10 +523,6 @@ export async function decide(ctx: Space, input: unknown) {
     scope,
   )
   if (!op) invalid('操作不存在或不属于该对话。', 404)
-  const read = () => ({
-    operation: one<ChatOperation>(ctx, 'SELECT ' + fields + ' FROM chat_operations WHERE id=?', id),
-  })
-  if (op.state !== 'pending') return read()
   const userId = scope === 'today' ? Number(op.owner) : op.owner
   const message = one<{ text: string }>(
     ctx,
@@ -390,46 +532,156 @@ export async function decide(ctx: Space, input: unknown) {
     userId,
   )
   const c: OpContext = { ctx, scope, userId, text: message?.text ?? '', now: Date.now() }
-  const next =
-    !current(c) || op.createdAt < Date.now() - lifetime
-      ? 'expired'
-      : choice === 'reject'
-        ? 'rejected'
-        : 'running'
+  const replyId = op.replyId
+  const active = () => current(c) && op.createdAt >= Date.now() - lifetime
+  function read(live = false) {
+    const operations = all<ChatOperation>(
+      ctx,
+      'SELECT ' + fields + ' FROM chat_operations WHERE scope=? AND owner=? AND replyId=? ORDER BY rowid',
+      scope,
+      String(userId),
+      replyId,
+    )
+    const valid = current(c)
+    for (const row of operations) {
+      if (valid) exposeOffer(row)
+      if (valid && live && row.tool === deploy && row.state === 'applied' && row.result?.startsWith('{'))
+        row.deployment = deploymentReceipt(c, row.result)
+    }
+    return { operation: operations.find((row) => row.id === id), operations }
+  }
+  return { c, op, active, read }
+}
+
+export function actionStatus(ctx: Space, input: unknown) {
+  const ref = address.parse(input)
+  const location = locate(ctx, ref)
+  const { state, updatedAt, createdAt } = location.op
+  if (
+    (state === 'running' && updatedAt < Date.now() - 1800000) ||
+    (state === 'pending' && createdAt < Date.now() - lifetime)
+  )
+    cleanup(ctx)
+  return location.read(true)
+}
+
+// An optional entry is a request for a preview, never consent to push.
+// Consume it in the same transaction as insertion, even across two tabs.
+async function optionalPush({ c, op, active }: ReturnType<typeof locate>) {
+  if (op.tool !== commit || op.state !== 'applied' || !op.result?.startsWith('{'))
+    invalid('请从本地提交成功回执预览推送。')
+  const receipt = JSON.parse(op.result)
+  if (!receipt.offerPush) return
+  if (!active()) invalid('回执已失效，请重新核对分支和提交。')
+  const { plan } = await nextPreview(c, [push], receipt)
+  tx(c.ctx, () => {
+    if (!active()) invalid('对话已重置或回执已失效。')
+    delete receipt.offerPush
+    const consumed = write(
+      c.ctx,
+      "UPDATE chat_operations SET result=?,updatedAt=? WHERE id=? AND state='applied' AND result=?",
+      safe(receipt),
+      Date.now(),
+      op.id,
+      op.result!,
+    )
+    if (consumed.changes) insertCard(c, push, plan, op.replyId)
+  })
+}
+
+export async function decide(ctx: Space, input: unknown) {
+  const request = decision.parse(input)
+  const location = locate(ctx, request)
+  const { op, c, read, active } = location
+  if (request.decision === 'preview_push') {
+    await optionalPush(location)
+    return read()
+  }
+  if (op.state !== 'pending') return read()
+  const next = !active() ? 'expired' : request.decision === 'reject' ? 'rejected' : 'running'
   if (
     !write(
       ctx,
       "UPDATE chat_operations SET state=?,payload='null',updatedAt=? WHERE id=? AND state='pending'",
       next,
       Date.now(),
-      id,
+      op.id,
     ).changes ||
     next !== 'running'
   )
     return read()
+
+  let result: unknown
+  let payload
   try {
+    payload = JSON.parse(op.payload)
     const handler = registry.get(op.tool)?.apply
     if (!handler) invalid('工具已变更，请重新提议')
-    const result = await handler(c, JSON.parse(op.payload))
-    write(
-      ctx,
-      "UPDATE chat_operations SET state='applied',result=?,updatedAt=? WHERE id=?",
-      safe(result),
-      Date.now(),
-      id,
-    )
-    if (current(c)) remember(c, op.tool, result)
+    if (op.tool === deploy && payload.expected) {
+      await verifySource(c, payload.expected, true)
+      result = await handler(c, payload.inspected)
+    } else result = await handler(c, payload)
   } catch (e) {
     write(
       ctx,
-      "UPDATE chat_operations SET state='failed',result=?,updatedAt=? WHERE id=?",
+      "UPDATE chat_operations SET state='failed',result=?,updatedAt=? WHERE id=? AND state='running'",
       publicError(e),
       Date.now(),
-      id,
+      op.id,
     )
+    return read()
   }
+
+  // Save the actual effect before any slow remote or host inspection. A
+  // failed preview must never turn a successful commit into a failed one.
+  let child: Awaited<ReturnType<typeof nextPreview>> | undefined
+  const integration = op.tool === 'run_action' && payload.a?.integration
+  if ((isWrite(op.tool) || op.tool === commit || op.tool === push || integration) && payload.remaining) {
+    const receipt = releaseResult(op.tool, payload, result)
+    result = receipt
+    if (payload.remaining.length && active()) {
+      write(
+        ctx,
+        "UPDATE chat_operations SET result=?,updatedAt=? WHERE id=? AND state='running'",
+        safe({ ...receipt, message: receipt.message + ' 后续步骤尚未确认，如中断请重新核对。' }),
+        Date.now(),
+        op.id,
+      )
+      try {
+        child = await nextPreview(
+          c,
+          payload.remaining,
+          receipt,
+          integration ? { ...integration, runId: payload.a.runId } : undefined,
+        )
+      } catch (e) {
+        receipt.message += ' 后续步骤已停止。' + publicError(e)
+      }
+    }
+  }
+  tx(ctx, () => {
+    if (!one(ctx, "SELECT 1 FROM chat_operations WHERE id=? AND state='running'", op.id)) return
+    if (child && active()) {
+      try {
+        insertCard(c, child.tool, child.plan, op.replyId)
+      } catch (e) {
+        const receipt = result as { message: string }
+        receipt.message += ' 后续步骤已停止。' + publicError(e)
+      }
+    }
+    write(
+      ctx,
+      "UPDATE chat_operations SET state='applied',result=?,updatedAt=? WHERE id=? AND state='running'",
+      safe(result),
+      Date.now(),
+      op.id,
+    )
+    if (current(c)) remember(c, op.tool, result)
+  })
   return read()
 }
+
 export function registerActions(app: FastifyInstance, resolve: (r: FastifyRequest) => Space) {
   app.post('/api/:space/chat/actions', (req) => decide(resolve(req), req.body))
+  app.post('/api/:space/chat/actions/status', (req) => actionStatus(resolve(req), req.body))
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ChatOperation } from './contracts.ts'
 import type { OpContext, OpTool } from './ops-types.ts'
 import { all } from './db.ts'
 import { invalid } from './ext-policy.ts'
@@ -37,6 +38,54 @@ async function sourceInfo(c: OpContext) {
 
 function checkScope(c: OpContext) {
   if (!selfScope(c)) invalid('请在今日或绑定本机 MyBrain 源码的项目中使用。', 403)
+}
+
+function deploymentStatus(c: OpContext, id?: string) {
+  checkScope(c)
+  const queue = localQueue()
+  try {
+    const job = queue.status(id)
+    const release = webRelease()
+    const live = release ? queue.status(release) : undefined
+    const webRevision =
+      live && 'revision' in live && typeof live.revision === 'string' ? live.revision : null
+    return { job, webRevision }
+  } finally {
+    queue.close()
+  }
+}
+
+// Reconnect by the queue receipt, never by "latest" or by a client-supplied job ID.
+export function deploymentReceipt(c: OpContext, result: string): ChatOperation['deployment'] {
+  let receipt
+  try {
+    receipt = JSON.parse(result)
+  } catch {
+    return
+  }
+  if (!z.string().uuid().safeParse(receipt?.id).success || typeof receipt.revision !== 'string') return
+  const { id, revision } = receipt
+  try {
+    const { job, webRevision } = deploymentStatus(c, id)
+    if (
+      'id' in job &&
+      job.id === id &&
+      'revision' in job &&
+      job.revision === revision &&
+      'phase' in job &&
+      typeof job.phase === 'string' &&
+      'finished' in job
+    )
+      return { phase: job.phase, revision, webRevision, finished: job.finished === true }
+  } catch {
+    // A restart or rollback can temporarily make the queue unreadable.
+  }
+  return {
+    phase: '无法核对部署结果，请稍后刷新，勿重复部署。',
+    revision,
+    webRevision: null,
+    finished: false,
+  }
 }
 
 export const selfDeployTools: OpTool[] = [
@@ -78,17 +127,8 @@ export const selfDeployTools: OpTool[] = [
       '查询本机 MyBrain 部署进度和回退结果，省略 ID 查询最近一次。比较 source（唯一绑定的源码分支、提交和工作区状态）与 webRevision（当前 Web 发布提交），未知时为空。健康检查不验证功能。',
     schema: z.strictObject({ id: z.string().uuid().optional() }),
     async prepare(c, { id }) {
-      checkScope(c)
-      const queue = localQueue()
-      try {
-        const job = queue.status(id)
-        const release = webRelease()
-        const live = release ? queue.status(release) : undefined
-        const webRevision = live && 'revision' in live ? live.revision : null
-        return { data: { ...job, webRevision, source: await sourceInfo(c) } }
-      } finally {
-        queue.close()
-      }
+      const { job, webRevision } = deploymentStatus(c, id)
+      return { data: { ...job, webRevision, source: await sourceInfo(c) } }
     },
   },
 ]

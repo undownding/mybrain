@@ -117,6 +117,7 @@ it('回退后区分最新部署任务和实际提供 Web 的版本，初始发�
       previous: 'initial',
       updated: 1,
       phase: id ? '部署成功' : '已回退',
+      finished: true,
       progress: [],
     }))
     vi.mocked(localQueue).mockReturnValue({ submit: vi.fn(), close: vi.fn(), status, run: vi.fn() })

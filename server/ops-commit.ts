@@ -3,7 +3,9 @@ import { existsSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { diffTree } from './agent-git.ts'
+import { diffTree, truncatedDiffSuffix } from './agent-git.ts'
+import { verifyCommitBase } from './commit-base.ts'
+import { checkRepoPatch, RepoCheckError } from './repo-safety.ts'
 import { invalid } from './ext-policy.ts'
 import { item, unchanged, version } from './ops-guard.ts'
 import type { OpContext, OpTool } from './ops-types.ts'
@@ -17,9 +19,9 @@ import {
   targetFields,
 } from './repo-target.ts'
 
-const schema = z.object({
-  ...targetFields,
-  paths: z.array(z.string().min(1).max(1024)).min(1).max(30),
+export const maxPatchBytes = 512 * 1024
+export const commitSelection = z.strictObject({
+  paths: z.array(z.string().min(1).max(1024)).min(1).max(100),
   message: z
     .string()
     .trim()
@@ -27,7 +29,17 @@ const schema = z.object({
     .max(200)
     .regex(/^[^\x00-\x1f\x7f]+$/),
 })
-const diff = ['diff', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames']
+const schema = z.object({ ...targetFields, ...commitSelection.shape })
+const diff = [
+  'diff',
+  '--full-index',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--no-color',
+  '--no-renames',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+]
 const author = [
   '-c',
   'user.name=MyBrain',
@@ -55,25 +67,25 @@ async function preview(c: OpContext, a: z.infer<typeof schema>) {
     invalid('存在已暂存或冲突的改动，不会改动现有暂存区。')
 
   const source = a.runId ? await repoTarget(c, a) : target
-  if (a.runId) {
-    const run = item(c, 'runs', a.runId)
+  const run = a.runId ? item(c, 'runs', a.runId) : undefined
+  if (run) {
     if (run.status !== 'accepted') invalid('只能整合已验收任务。')
-    if (local.length || source.branch || source.revision !== target.revision)
-      invalid('需要干净的目标分支，且提交与任务的分离 HEAD 相同。请先核对两个工作树。')
-    if (
-      !run.diff ||
-      run.diff.includes('…差异超过 512 KiB') ||
-      (await diffTree(c.ctx, target.repo, run)) !== run.diff
-    )
-      invalid('任务差异为空、不完整或验收后发生了变化，请重新核对。')
+    if (local.length || source.branch)
+      invalid('整合需要干净的目标分支和处于分离 HEAD 的任务工作树，请核对两个工作树。')
+    if (run.diff.endsWith(truncatedDiffSuffix))
+      throw new RepoCheckError('任务差异超过 512 KiB，验收快照不完整，请在本机核对完整工作树。')
+    if (!run.diff || (await diffTree(c.ctx, target.repo, run)) !== run.diff)
+      throw new RepoCheckError('任务差异为空或验收后发生了变化，请重新核对。')
   }
   const changes = a.runId ? await repoChanges(source.root) : local
   const paths = [...new Set(a.paths)]
+  const files = []
   for (const path of paths) {
     if (!safeRepoPath(path) || !changes.some((line) => line.slice(3) === path && /^( M|\?\?) /.test(line)))
       invalid('请仅指定 git status 中未暂存的新增或修改文件。')
-    await readRepoText(source.root, path)
+    files.push({ path, content: await readRepoText(source.root, path) })
   }
+  if (run && source.revision !== target.revision) await verifyCommitBase(c, run, target, source, paths)
   // Intent-to-add in a disposable index includes new files in the preview
   // without staging their contents or modifying either checkout's index.
   const index = join(c.ctx.dir, 'index-' + randomUUID())
@@ -82,8 +94,11 @@ async function preview(c: OpContext, a: z.infer<typeof schema>) {
     await repoGit(source.root, ['add', '--intent-to-add', '--', ...paths], index)
     const patch = await repoGit(source.root, [...diff, target.revision, '--', ...paths], index)
     if (!patch || /^Binary files /m.test(patch)) invalid('无法展示完整的文本差异。')
-    if (patch.length > 20000) invalid('差异超过确认卡容量，请缩小提交范围。')
-    return { target, source, paths, patch }
+    const bytes = Buffer.byteLength(patch)
+    if (bytes > maxPatchBytes)
+      throw new RepoCheckError(`提交差异共 ${bytes} 字节，超过 512 KiB。请按文件分批提交。`)
+    checkRepoPatch(patch)
+    return { target, source, paths, patch, message: a.message, contentsDigest: version({ target, files }) }
   } finally {
     await unlink(index).catch(() => {})
   }
@@ -92,7 +107,7 @@ async function preview(c: OpContext, a: z.infer<typeof schema>) {
 export const commitChanges: OpTool = {
   name: 'commit_changes',
   description:
-    '提议将指定的新增或已修改文本文件提交到绑定仓库当前分支。指定 runId 时从已验收任务的独立工作树整合，要求目标干净且与任务基线一致。先查 git status，列出明确的 paths。不会推送或部署。',
+    '提议将指定的新增或已修改文本文件提交到绑定仓库当前分支。指定 runId 时整合已验收任务，要求目标干净，基线相同或仅含该任务已确认的前几批。先查 git status，列出明确的 paths。优先一次提交，最多 100 个文件、512 KiB 差异。分批时仅选未整合的文件。用户本轮明确要求的推送或部署将在提交成功后分别出卡。',
   schema,
   async prepare(c, a) {
     const change = await preview(c, a)
@@ -108,7 +123,7 @@ export const commitChanges: OpTool = {
       ]
         .filter(Boolean)
         .join('\n\n'),
-      payload: { a, baseline: version(change) },
+      payload: { a, baseline: version(change), target, contentsDigest: change.contentsDigest },
     }
   },
   apply: repoWrite(async (c, { a, baseline }) => {
@@ -119,18 +134,20 @@ export const commitChanges: OpTool = {
     try {
       if (index) await repoGit(source.root, ['read-tree', target.revision], index)
       await repoGit(source.root, ['add', '--', ...paths], index)
-      const staged = await repoGit(source.root, [...diff, '--cached', target.revision, '--'], index)
+      // Freeze the staged tree before comparing. A path-based commit would
+      // reopen working files and could include changes made after approval.
+      const tree = (await repoGit(source.root, ['write-tree'], index)).trim()
+      const staged = await repoGit(source.root, [...diff, target.revision, tree, '--'], index)
       if (staged !== patch) invalid('暂存差异已变化，未提交，请核对暂存区。')
+      const commit = (
+        await repoGit(
+          source.root,
+          [...author, 'commit-tree', tree, '-p', target.revision, '-m', a.message],
+          index,
+        )
+      ).trim()
       unchanged(await repoTarget(c, { repoId: a.repoId }), version(target))
       if (index) {
-        const tree = (await repoGit(source.root, ['write-tree'], index)).trim()
-        const commit = (
-          await repoGit(
-            source.root,
-            [...author, 'commit-tree', tree, '-p', target.revision, '-m', a.message],
-            index,
-          )
-        ).trim()
         await repoGit(target.root, [
           'merge',
           '--ff-only',
@@ -140,11 +157,21 @@ export const commitChanges: OpTool = {
           commit,
         ])
       } else {
-        await repoGit(target.root, [...author, 'commit', '--only', '-m', a.message, '--', ...paths])
+        await repoGit(target.root, [
+          ...author,
+          'update-ref',
+          '-m',
+          'commit: ' + a.message,
+          'refs/heads/' + target.branch,
+          commit,
+          target.revision,
+        ])
       }
-      const { branch, revision } = await repoTarget(c, { repoId: a.repoId })
+      const actual = await repoTarget(c, { repoId: a.repoId })
+      const { branch, revision } = actual
+      unchanged(actual, version({ ...target, revision }))
       if (
-        branch !== target.branch ||
+        revision !== commit ||
         (await repoGit(target.root, [...diff, target.revision, revision, '--'])) !== patch
       )
         invalid('提交后状态有变化，请重新核对当前分支与提交。')
@@ -153,7 +180,12 @@ export const commitChanges: OpTool = {
         runId: a.runId,
         branch,
         revision,
-        message: '已提交至 ' + branch + ' · ' + revision.slice(0, 12) + '，未推送或部署。',
+        message:
+          (a.runId ? '已整合任务所选文件并本地提交至 ' : '已本地提交至 ') +
+          branch +
+          ' · ' +
+          revision +
+          '，本步未推送或部署。',
       }
     } finally {
       if (index) await unlink(index).catch(() => {})

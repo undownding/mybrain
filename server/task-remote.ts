@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Repo } from './contracts.ts'
 import { discoverGit } from './discovery-git.ts'
 import { ghStatus } from './evidence-github.ts'
+import { githubEnvironment, githubObjects } from './github-git.ts'
 import { invalid } from './ext-policy.ts'
 
 const execute = promisify(execFile)
@@ -30,33 +31,7 @@ async function remote(repo: Repo, command: 'ls-remote' | 'fetch', refs: string[]
   const url = 'https://github.com/' + source.slug + '.git'
   const cwd = await mkdtemp(join(tmpdir(), 'mybrain-remote-'))
   try {
-    // Keep Git away from the user's .netrc, configuration and Git overrides.
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH?.split(delimiter).filter(isAbsolute).join(delimiter) || '/usr/bin:/bin',
-      HOME: cwd,
-      GH_CONFIG_DIR:
-        process.env.GH_CONFIG_DIR ||
-        join(process.env.XDG_CONFIG_HOME || join(process.env.HOME || cwd, '.config'), 'gh'),
-      GH_PROMPT_DISABLED: '1',
-      GH_NO_UPDATE_NOTIFIER: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_ALLOW_PROTOCOL: 'https',
-    }
-    for (const key of [
-      'GH_TOKEN',
-      'GITHUB_TOKEN',
-      'XDG_RUNTIME_DIR',
-      'DBUS_SESSION_BUS_ADDRESS',
-      'HTTPS_PROXY',
-      'https_proxy',
-      'NO_PROXY',
-      'no_proxy',
-      'SSL_CERT_FILE',
-      'SSL_CERT_DIR',
-    ])
-      if (process.env[key]) env[key] = process.env[key]
+    const env = githubEnvironment(cwd)
     const options = {
       cwd,
       env,
@@ -68,13 +43,7 @@ async function remote(repo: Repo, command: 'ls-remote' | 'fetch', refs: string[]
     await execute('git', ['init', '--quiet', '--bare', '--template='], options)
     const fetch = command === 'fetch'
     if (fetch) {
-      const objects = join(source.path, '.git', 'objects')
-      if ((await realpath(objects)) !== objects) throw Error()
-      for (const dir of [objects, join(objects, 'pack'), join(objects, 'info')]) {
-        const entries = await readdir(dir, { withFileTypes: true })
-        if (entries.some((e) => e.isSymbolicLink() || e.name === 'alternates')) throw Error()
-      }
-      env.GIT_OBJECT_DIRECTORY = objects
+      env.GIT_OBJECT_DIRECTORY = await githubObjects(source.path)
     }
     const flags = fetch
       ? [

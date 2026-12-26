@@ -4,13 +4,14 @@ import { constants, lstatSync, realpathSync } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
-import { hasCredential } from './chat-safety.ts'
+import { checkText, safeRepoPath } from './repo-safety.ts'
 import { worktree } from './agent-git.ts'
 import { discoverGit } from './discovery-git.ts'
 import { invalid } from './ext-policy.ts'
 import { item, key } from './ops-guard.ts'
 import type { OpContext, OpTool } from './ops-types.ts'
 
+export { checkText, safeRepoPath }
 export const targetFields = { repoId: key, runId: key.optional() }
 const execute = promisify(execFile)
 
@@ -134,29 +135,6 @@ export async function repoTarget(c: OpContext, a: { repoId: string; runId?: stri
   return { repo, root, branch, revision }
 }
 
-export function safeRepoPath(path: string) {
-  return (
-    path.isWellFormed() &&
-    path.length <= 1024 &&
-    !/[:\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(path) &&
-    path
-      .split('/')
-      .every(
-        (part) =>
-          !!part &&
-          !part.startsWith('.') &&
-          !/^(?:(?:auth|tokens?|oauth|client[_-]?secret)\.json|known_hosts|authorized_keys)$/i.test(part) &&
-          part === part.trim() &&
-          !/^(?:node_modules|credentials?|secrets?|id_(?:rsa|ed25519|dsa|ecdsa)|service[-_]?account)(?:$|[._-])/i.test(
-            part,
-          ) &&
-          !/\.(?:env(?:\..*)?|pem|key|p12|pfx|crt|keystore|sqlite\d*|db|log|mbkp|bak|local|jsonl)(?:$|-)/i.test(
-            part,
-          ),
-      )
-  )
-}
-
 export async function visibleFiles(root: string) {
   const names = await repoGit(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
   return names.split('\0').filter(safeRepoPath)
@@ -167,12 +145,6 @@ export async function isIgnored(root: string, path: string) {
 }
 
 export const maxBytes = 512 * 1024
-
-export function checkText(value: string) {
-  if (!value.isWellFormed() || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))
-    invalid('只支持 UTF-8 文本文件。')
-  if (hasCredential(value)) invalid('文件可能包含凭据，已阻止访问。')
-}
 
 export function repoDirectory(root: string, name: string) {
   if (name !== '.' && !safeRepoPath(name)) invalid('请使用仓库内非隐藏、非敏感的相对路径。')
@@ -199,7 +171,7 @@ export async function readRepoText(root: string, path: string) {
     if ((await handle.read(data)).bytesRead !== data.length) invalid('文件已变化，请重试。')
     if (!isUtf8(data)) invalid('只支持 UTF-8 文本文件。')
     const text = data.toString('utf8')
-    checkText(text)
+    checkText(text, path)
     return text
   } finally {
     await handle.close()

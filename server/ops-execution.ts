@@ -8,6 +8,10 @@ import { duplicateIssue } from './issue-details.ts'
 import { key, offset, project, projectScope, item, version, unchanged } from './ops-guard.ts'
 import type { OpTool, OpContext } from './ops-types.ts'
 import { invalid } from './ext-policy.ts'
+import { commitSelection } from './ops-commit.ts'
+import { checkRepoPatch, RepoCheckError } from './repo-safety.ts'
+import { repoTarget } from './repo-target.ts'
+import { commit, requestedSteps } from './release-intent.ts'
 
 type Material = {
   id: string
@@ -165,6 +169,13 @@ export const executionTools: OpTool[] = [
       const r = item(c, 'runs', a.runId)
       const { approval, events, git } = details(c.ctx, r.id, a.eventAfter)
       const n = a.diffOffset ?? 0
+      let diff = r.diff
+      try {
+        checkRepoPatch(diff, '任务差异')
+      } catch (error) {
+        if (!(error instanceof RepoCheckError)) throw error
+        diff = '差异已隐藏。' + error.message
+      }
       return {
         data: {
           id: r.id,
@@ -182,8 +193,8 @@ export const executionTools: OpTool[] = [
             ...e,
             text: e.text.slice(0, 340),
           })),
-          diff: r.diff.slice(n, n + 7000),
-          nextDiff: n + 7000 < r.diff.length ? n + 7000 : null,
+          diff: diff.slice(n, n + 7000),
+          nextDiff: n + 7000 < diff.length ? n + 7000 : null,
         },
       }
     },
@@ -248,10 +259,11 @@ export const executionTools: OpTool[] = [
   {
     name: 'run_action',
     description:
-      '操作已有执行记录。确认派发、继续、停止、验收、放弃，或批准/拒绝一次具体权限请求。仅 continue 可按派工格式传 baseRef 和 compareRef 重新核对基线或对照。更换基线要求任务工作树干净。每次都需要用户点击。',
+      '操作已有执行记录。确认派发、继续、停止、验收、放弃，或批准/拒绝一次具体权限请求。仅 continue 可按派工格式传 baseRef 和 compareRef 重新核对基线或对照。更换基线要求任务工作树干净。仅明确要求验收并整合提交时，accept 传 integration 的 paths 和 message，验收成功后另出整合提交卡。每次都需要用户点击。',
     schema: z.object({
       runId: key,
       action: z.enum(actions),
+      integration: commitSelection.optional(),
       followup: z.string().trim().max(5000).optional(),
       approvalId: key.optional(),
       ...taskRefs,
@@ -261,6 +273,7 @@ export const executionTools: OpTool[] = [
       a: {
         runId: string
         action: (typeof actions)[number]
+        integration?: z.infer<typeof commitSelection>
         approvalId?: string
         followup?: string
         baseRef?: string
@@ -269,6 +282,11 @@ export const executionTools: OpTool[] = [
     ) {
       const snapshot = runSnapshot(c, a.runId)
       const { r, approval, repo, projectName, issue, files } = snapshot
+      if (
+        a.integration &&
+        (a.action !== 'accept' || !/验收|接受结果/.test(c.text) || requestedSteps(c.text)[0] !== commit)
+      )
+        invalid('仅在用户明确要求验收并整合提交时预览后续步骤。')
       if ((a.action === 'allow' || a.action === 'deny') && (!approval || approval.id !== a.approvalId))
         invalid('请先查询当前待审批请求。')
       if (a.followup && !['continue', 'confirm'].includes(a.action))
@@ -310,7 +328,12 @@ export const executionTools: OpTool[] = [
         ]
           .filter(Boolean)
           .join('\n'),
-        payload: { a, git, baseline: version(snapshot) },
+        payload: {
+          a,
+          git,
+          baseline: version(snapshot),
+          ...(a.integration && { target: await repoTarget(c, { repoId: repo.id }) }),
+        },
       }
     },
     async apply(c, { a, git, baseline }) {
@@ -324,7 +347,10 @@ export const executionTools: OpTool[] = [
           saveTaskGit(c.ctx, r.id, git)
         })
       return {
-        message: '已处理「' + verbs[a.action as (typeof actions)[number]] + '」',
+        message:
+          a.action === 'accept'
+            ? '已验收并保留任务工作树。尚未整合到绑定仓库、提交、推送或部署。'
+            : '已处理「' + verbs[a.action as (typeof actions)[number]] + '」',
         runId: r.id,
         status: item(c, 'runs', r.id).status,
       }

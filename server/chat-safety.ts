@@ -5,17 +5,22 @@ import { invalid } from './ext-policy.ts'
 
 // Detect token formats and credential assignments, never use these patterns
 // to decide what operation the user wants to perform.
-export function hasCredential(text: string): boolean {
-  const normalized = text.normalize('NFKC')
-  return (
-    /(?:\b(?:sk-(?:proj-|svcacct-)?|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{12,}|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\bBearer\s+[a-zA-Z0-9._~+/-]{12,}|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/i.test(
-      normalized,
-    ) ||
-    /(?:api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|client[\s_-]*secret|password|token|密码|密钥|令牌)["']?\s*(?:[:=]|改为|设为|设置为|为|是)\s*["']?[^\s"'，。；,]{4,}/i.test(
-      normalized,
-    )
-  )
+const credentialFormat =
+  /(?:\b(?:sk-(?:proj-|svcacct-)?|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{12,}|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\bBearer\s+[a-zA-Z0-9._~+/-]{12,}|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/i
+const credentialAssignment =
+  /(?:api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|client[\s_-]*secret|password|token|密码|密钥|令牌)["']?\s*(?:[:=]|改为|设为|设置为|为|是)\s*["']?[^\s"'，。；,]{4,}/i
+
+export function credentialFinding(normalized: string) {
+  const format = credentialFormat.exec(normalized)
+  if (format) return { index: format.index, reason: '疑似凭据格式' }
+  const assignment = credentialAssignment.exec(normalized)
+  if (assignment) return { index: assignment.index, reason: '疑似凭据赋值' }
 }
+
+export function hasCredential(text: string): boolean {
+  return !!credentialFinding(text.normalize('NFKC'))
+}
+
 // Also shield legacy messages and data entered outside chat (e.g. PR titles).
 export function promptData(value: unknown) {
   return JSON.stringify(value, (_key, v) =>

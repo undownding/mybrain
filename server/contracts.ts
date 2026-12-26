@@ -21,6 +21,13 @@ export type ChatAttachment = {
   truncated: boolean
 }
 export type ChatOperation = {
+  canPreviewPush?: boolean
+  deployment?: {
+    phase: string
+    revision: string
+    webRevision: string | null
+    finished: boolean
+  }
   id: string
   tool: string
   title: string

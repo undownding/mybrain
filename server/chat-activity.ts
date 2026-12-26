@@ -12,6 +12,8 @@ export type Activity = {
 }
 export type ActivityListener = (activities: Activity[]) => void
 export type FinishActivity = (status?: 'done' | 'error', detail?: string) => void
+// Never promote arbitrary model, Git or extension errors into the activity log.
+export const checkedActivityError = Symbol('checkedActivityError')
 const maxSteps = 32
 
 export class ActivityLog {

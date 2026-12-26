@@ -7,6 +7,7 @@ import type { Repo, Run, Space } from './contracts.ts'
 
 const runGit = promisify(execFile)
 const limit = 512 * 1024
+export const truncatedDiffSuffix = '\n…差异超过 512 KiB，请在工作树本地查看完整内容。'
 export async function git(path: string, args: string[], index?: string) {
   try {
     const result = await runGit(
@@ -45,7 +46,7 @@ export async function git(path: string, args: string[], index?: string) {
     return result.stdout
   } catch (err) {
     if (args[0] === 'diff' && (err as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
-      return (err as { stdout: string }).stdout + '\n…差异超过 512 KiB，请在工作树本地查看完整内容。'
+      return (err as { stdout: string }).stdout + truncatedDiffSuffix
     throw new Error('Git ' + args[0] + ' 失败，请检查本地仓库路径、HEAD 和工作树状态')
   }
 }
