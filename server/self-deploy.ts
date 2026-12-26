@@ -34,7 +34,7 @@ function reject(message: string): never {
   throw Object.assign(new Error(message), { statusCode: 409 })
 }
 
-export type Target = { revision: string; previous: string; fingerprint: string }
+export type Target = { revision: string; previous: string; fingerprint: string; branch?: string }
 export type Host = {
   inspect: () => Promise<Target>
   schedule: (id: string) => Promise<void>
@@ -200,7 +200,7 @@ export async function cleanRevision(repo: string) {
     !sha.test(revision) ||
     (await git('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'))
   )
-    reject('自身仓库有未提交或未跟踪的改动，请先自行处理。')
+    reject('自身仓库有未提交或未跟踪的改动，请用 git status 核对，明确范围后用 commit_changes 提议提交。')
   return revision
 }
 async function online(root: string) {
@@ -252,6 +252,16 @@ export function selfRepository() {
   return realpathSync(join(config, 'self-repo'))
 }
 
+// A failed or rolled-back job may be newer than the release serving this
+// request. Never infer the live revision from the latest queue entry.
+export function webRelease() {
+  try {
+    const root = process.cwd()
+    const id = root.slice(releases.length + 1)
+    if (uuid.test(id) && root === release(id) && realpathSync(link) === root) return id
+  } catch {}
+}
+
 export const localHost: Host = {
   async inspect() {
     try {
@@ -292,12 +302,13 @@ export const localHost: Host = {
       await command('which', ['pnpm', 'tar', 'systemd-run', 'node'])
       if (!(await online(root))) reject('当前 Web 或 Worker 未通过健康检查，请先恢复现有服务。')
       const revision = await cleanRevision(repo)
+      const branch = await command('git', ['branch', '--show-current'], repo)
       const domain = join(root, 'deploy/mybrain.env')
       const fingerprint = createHash('sha256')
-        .update(JSON.stringify([repo, settings]))
+        .update(JSON.stringify([repo, settings, branch]))
         .update(existsSync(domain) ? readFileSync(domain) : '')
         .digest('hex')
-      return { previous, revision, fingerprint }
+      return { previous, revision, fingerprint, branch }
     } catch (error) {
       if ((error as { statusCode?: number }).statusCode === 409) throw error
       reject(setup)

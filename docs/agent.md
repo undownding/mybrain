@@ -28,6 +28,7 @@
 | ------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------- |
 | 项目和分组                                        | `list_projects`                                             | `create_project`、`update_project`、`group_projects`        |
 | 仓库和自动发现                                    | `discover_projects`                                         | `import_projects`、`bind_repo`、`unbind_repo`               |
+| [本地仓库工具](#本地仓库工具)                     | `list_files`、`read_file`、`bash`                           | `write_file`、`switch_branch`、`commit_changes`             |
 | 事项、看板和晨报建议                              | `list_issues`、`list_suggestions`                           | `create_issue`、`update_issue`、`dismiss_suggestion`        |
 | 记忆和来源                                        | `search_memories`、`get_memory`                             | `update_memory`、`forget_memory`、`manual_dream`            |
 | 进度和 GitHub 证据                                | `review_work`、`list_pulls`、`get_pull_request`、`sync_prs` | 更改关联 PR 使用 `update_issue`                             |
@@ -42,6 +43,15 @@
 创建项目、发现和导入仓库、跨项目分组及全局 Dream 请在今日对话进行。更改晨报、时区等基本设置会影响整个工作台。项目对话中只能调整本项目的 Skill 和 MCP 授权。
 
 白龙可以查阅事项正文和清单、提议修改或勾选待办。事项附件始终留在本机，不属于已分享的聊天附件。部署工具只在今日和绑定了本机 MyBrain 源码的项目内使用。每次部署均须单独点击确认。
+
+### 本地仓库工具
+
+只绑定可信、允许把源码发给 ChatGPT 的 Git 仓库。白龙通过项目的仓库 ID 定位本地根目录。检查 Codex 工作树时还要提供同仓库的任务 ID。目录、源码片段和命令输出可直接进入模型上下文，修改预览和提交差异会保存在对话卡片中。工具过滤隐藏路径、常见敏感文件名、疑似凭据、链接和二进制内容。过滤无法识别所有秘密。
+
+- 「帮我核对部署分支，查一下折叠按钮写在哪个文件里。」白龙能列目录、分页读文件，单个 UTF-8 文件最多 512 KiB。单独查询 `git status -sb`、`git branch -avv`、`git log --oneline`、`git rev-parse HEAD`、`git worktree list` 或 `git diff --stat` 时，服务会直接检查真实仓库，返回精简结果。仓库配置外部 Git 过滤器时会停止。
+- 其他 Bash 命令（如 `grep -n 'aria-expanded' web/pages.tsx | head`）在只读文本快照内执行，没有网络、主机凭据、Git 元数据和项目依赖。Linux 主机需要可用的用户命名空间、`/usr/bin/bwrap` 和 `/usr/bin/prlimit`。沙箱不可用时会报错。快照最多 5000 个候选文件、32 MiB，命令限时 4 秒，标准输出和错误各限 8 KiB。文件可能被略过，输出也可能截断。
+- 「把分支切回 main。」确认后只切换到已存在的本地分支。工作区有改动、目标提交发生变化或会覆盖被忽略的文件时停止。白龙还可在已有目录中新建文件，或精确替换一处原文。写入前会再次检查分支、版本和文件内容。
+- 「把已验收的 Banner 改动和测试整合进当前分支。」确认卡列出目标分支、提交说明和所选文件的完整差异。任务必须保留验收时的差异，且与干净的目标分支基于同一提交。确认后保留任务树，快进目标分支。普通本机改动也可直接提议提交。每次限 30 个新增或修改的文本文件、20000 字符差异，暂存区需为空。以 MyBrain 身份在本机提交，禁用 Git 钩子，不推送。部署前需另行核对并确认。
 
 ### 直接记录和确认
 
@@ -81,5 +91,7 @@ git commit
 ```
 
 ## 验证
+
+`MYBRAIN_TEST_BASH=1 pnpm test` 会实际启动 bubblewrap，在临时仓库验证筛选、只读保护、管道、超时和输出限制。普通测试会检查沙箱不可用时停止执行。
 
 `pnpm exec vitest run tests/agent.test.ts tests/chat-safety.test.ts tests/ops-*.test.ts` 使用临时仓库、模拟身份和隔离数据库。`pnpm e2e` 还会在浏览器中模拟授权拒绝、重试、跨回环域名返回和断开连接。额外运行 `MYBRAIN_TEST_CODEX=1 pnpm exec vitest run tests/agent.test.ts`，会启动真实 Codex CLI 并连接本机模拟 Responses 服务，在首次执行和恢复线程时实际读写临时工作树，检查命令无法读取模拟令牌和工作树外的私有文件。两组测试均不使用个人账户或真实额度。

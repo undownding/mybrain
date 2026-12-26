@@ -173,6 +173,7 @@ export const executionTools: OpTool[] = [
         data: {
           id: r.id,
           issueId: r.issueId,
+          repoId: r.repoId,
           projectId: r.projectId,
           status: r.status,
           goal: r.goal.slice(0, 1800),
