@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { chatStream } from '../web/chat-stream.ts'
+import { chatStream, fadeMs, type ChatFrame } from '../web/chat-stream.ts'
 
 function setup(reduce = false) {
   vi.useFakeTimers()
@@ -14,7 +14,11 @@ function setup(reduce = false) {
   vi.stubGlobal('document', { hidden: false })
   const controller = new AbortController()
   const updates: string[] = []
-  const stream = chatStream(controller.signal, (text) => updates.push(text))
+  const paints: ChatFrame[] = []
+  const stream = chatStream(controller.signal, (paint) => {
+    paints.push(paint)
+    updates.push(paint.text)
+  })
   function frame() {
     vi.advanceTimersByTime(16)
     for (const [key, cb] of [...frames]) {
@@ -22,7 +26,7 @@ function setup(reduce = false) {
       cb(performance.now())
     }
   }
-  return { stream, frame, controller, updates, frames }
+  return { stream, frame, controller, updates, frames, paints }
 }
 
 afterEach(() => {
@@ -60,6 +64,31 @@ it('cancels queued output on reset, including the fallback timer', async () => {
   await drained
   expect(updates).toEqual([])
   expect(frames.size).toBe(0)
+})
+
+it('limits overlapping fades to recent paints and keeps graphemes intact across deltas', async () => {
+  const { stream, frame, paints } = setup()
+  stream.append('👩')
+  frame()
+  frame()
+  stream.append('‍💻好')
+  frame()
+  frame()
+  expect(paints[1].text).toBe('👩‍💻')
+  expect(paints[1].fades).toEqual(paints[0].fades)
+  stream.append('你好👩‍💻é'.repeat(50))
+  for (let i = 0; i < 35; i++) frame()
+  const drained = stream.drain()
+  for (let i = 0; i < 20; i++) frame()
+  await drained
+  const boundaries = new Set(Array.from(new Intl.Segmenter().segment(paints.at(-1)!.text), (s) => s.index))
+  for (const { fades = [] } of paints) {
+    for (const fade of fades) {
+      expect(boundaries.has(fade.start)).toBe(true)
+      expect(fades.at(-1)!.at - fade.at).toBeLessThan(fadeMs)
+    }
+  }
+  expect(paints.at(-1)!.fades![0].start).toBeGreaterThan(0)
 })
 
 it('flushes without animation under reduced motion or when frames are suspended', async () => {

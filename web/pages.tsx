@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import { DiscoveryButton } from './Discovery'
-import type { Issue, Project } from '../server/contracts'
+import type { Issue, Message, Project } from '../server/contracts'
 import {
   ArrowRight,
   ArrowUp,
@@ -32,6 +32,7 @@ import { Empty, ago, go, useUI, ProjectIcon, runStates, statuses, type Popup } f
 import { Companion } from './companion'
 import { TodayChat } from './TodayChat'
 import { ActivitySteps, MarkdownReply } from './ChatReply'
+import { chatStream, type ChatFrame } from './chat-stream'
 import { ChatOperations } from './ChatOperations'
 import {
   encodeAttachments,
@@ -607,6 +608,10 @@ export function ProjectPage({ p }: { p: Project }) {
     </div>
   )
 }
+type ChatRow = Pick<Message, 'role' | 'id'> &
+  Partial<Message> &
+  ChatFrame & { files?: File[]; live?: boolean }
+
 export function Chat({
   p,
   initial = '',
@@ -623,37 +628,68 @@ export function Chat({
   const { data, notify, refresh, open, mood, express } = useUI()
   const [activities, reportSteps] = useState<Activity[]>([])
   const [draft, type] = useState(initial),
-    [pending, push] = useState<{ text: string; files: File[]; previousId?: string } | null>(null),
-    [stream, output] = useState(''),
+    [pending, push] = useState<{ key: string; text: string; files: File[]; saved?: string } | null>(null),
+    [stream, output] = useState<ChatFrame>({ text: '' }),
+    [localKeys, setLocalKeys] = useState<Record<string, string>>({}),
     [credential, setCredential] = useState(false)
-  const busy = !!pending
+  const busy = !!pending && !pending.saved
   const attachments = useChatAttachments(busy, data.connected, draft, {
     memo,
     initialFiles,
     locked: !!memoDraft,
   })
   const log = useRef<HTMLDivElement>(null),
+    playback = useRef<AbortController | null>(null),
+    follow = useRef(true),
     mounted = useRef(true)
-  const messages = data.messages.filter((m) => m.projectId === p.id)
+  const timeline: ChatRow[] = data.messages.filter((m) => m.projectId === p.id)
+  // The saved reply may arrive during playback via a background refresh.
+  // Keep one bubble (and its open activity details) through that handoff.
+  const synced = !!pending?.saved && timeline.some((m) => m.id === pending.saved)
+  if (pending && !synced) {
+    const userKey = pending.key + '-user'
+    if (!timeline.some((m) => localKeys[m.id] === userKey))
+      timeline.push({ id: userKey, role: 'user', text: pending.text, files: pending.files })
+    const index = timeline.findIndex((m) => localKeys[m.id] === pending.key)
+    timeline[index < 0 ? timeline.length : index] = {
+      id: pending.key,
+      role: 'assistant',
+      ...stream,
+      activities,
+      live: busy,
+    }
+  }
+  useEffect(() => {
+    if (synced) push(null)
+  }, [synced])
   useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
+      playback.current?.abort()
     }
   }, [])
   useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [messages.length, pending, stream, attachments.files])
+    if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight
+  }, [timeline.length, pending, stream, activities, attachments.files])
+  function trackPosition() {
+    const el = log.current
+    if (el) follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36
+  }
   async function submit() {
     if (busy || (!draft.trim() && !attachments.files.length)) return
     const { files, ...request } = attachments.take(draft.trim())
     const { text } = request
     setCredential(false)
     reportSteps([])
-    push({ text, files, previousId: messages.at(-1)?.id })
+    follow.current = true
+    push({ key: request.requestId, text, files })
     type('')
-    output('')
+    output({ text: '' })
+    const controller = (playback.current = new AbortController())
+    const player = chatStream(controller.signal, output)
     let complete = false
+    let replyId: string | undefined
     try {
       const payload = await encodeAttachments(files)
       if (!mounted.current) return
@@ -687,12 +723,19 @@ export function Chat({
           if (msg.done) complete = true
           if (!mounted.current) continue
           if (msg.activities) reportSteps(msg.activities)
-          if (msg.delta) output((old) => old + msg.delta)
+          if (msg.userId) setLocalKeys((keys) => ({ ...keys, [msg.userId]: request.requestId + '-user' }))
+          if (msg.replyId) {
+            replyId = msg.replyId
+            setLocalKeys((keys) => ({ ...keys, [msg.replyId]: request.requestId }))
+          }
+          if (msg.delta) player.append(msg.delta)
           if (msg.mood) express(msg.mood)
           if (msg.runId) open({ type: 'run', id: msg.runId })
         }
       }
       if (!complete) throw Error('回复中断，请先核对历史记录。')
+      await player.drain()
+      if (!mounted.current) return
       attachments.sent()
     } catch (e) {
       if (mounted.current) {
@@ -701,6 +744,7 @@ export function Chat({
         notify((e as Error).message)
       }
     } finally {
+      player.stop()
       if (mounted.current) {
         await refresh().catch(() => notify('暂时无法刷新记录，请刷新页面后核对结果。'))
         // Close only the picker that initiated this save. Re-read the
@@ -709,8 +753,10 @@ export function Chat({
           memoDraft.onSaved()
           open(null)
         }
-        push(null)
-        output('')
+        // A competing poll can supersede refresh(). Keep the final text
+        // visible until its persisted counterpart is actually in the log.
+        push((current) => (complete && replyId && current ? { ...current, saved: replyId } : null))
+        output(({ text }) => ({ text }))
       }
     }
   }
@@ -728,8 +774,17 @@ export function Chat({
           绑定仓库
         </button>
       </div>
-      <div className="log" ref={log}>
-        {!messages.length && (
+      <div
+        className="log"
+        ref={log}
+        onScroll={trackPosition}
+        onClickCapture={(event) => {
+          if (!(event.target as Element).closest('.foldToggle, .chatSteps summary')) return
+          follow.current = false
+          requestAnimationFrame(trackPosition)
+        }}
+      >
+        {!timeline.length && (
           <div className="bubble">
             这里是「{p.name}」的项目对话。
             {data.connected
@@ -737,20 +792,24 @@ export function Chat({
               : '勾选「存为备忘」可直接在本机记录问题。'}
           </div>
         )}
-        {messages.map((m) => {
+        {timeline.map((m) => {
           const issue = data.issues.find((i) => i.sourceId === m.id)
           const memory = data.memories.find((i) => i.sourceId === m.id)
           return (
-            <div key={m.id} className={'bubble ' + m.role}>
+            <div key={localKeys[m.id] || m.id} className={'bubble ' + m.role}>
               {m.role === 'assistant' ? (
                 <>
-                  <ActivitySteps items={m.activities ?? []} />
-                  <MarkdownReply text={m.text} />
+                  <ActivitySteps items={m.activities ?? []} live={m.live && !m.text} />
+                  {m.text && <MarkdownReply text={m.text} fades={m.fades} />}
                   <ChatOperations operations={m.operations} scope={p.id} />
                 </>
               ) : (
                 <>
-                  <MessageAttachments files={m.attachments} />
+                  {m.files ? (
+                    <LocalAttachments files={m.files} />
+                  ) : (
+                    <MessageAttachments files={m.attachments} />
+                  )}
                   {m.text && <span>{m.text}</span>}
                 </>
               )}
@@ -769,22 +828,6 @@ export function Chat({
             </div>
           )
         })}
-        {pending && (
-          <>
-            {messages.at(-1)?.id === pending.previousId && (
-              <div className="bubble user">
-                <LocalAttachments files={pending.files} />
-                {pending.text && <span>{pending.text}</span>}
-              </div>
-            )}
-            <ActivitySteps items={activities} live={!stream} />
-            {stream && (
-              <div className="bubble assistant">
-                <MarkdownReply text={stream} />
-              </div>
-            )}
-          </>
-        )}
       </div>
       <div className="composer">
         {credential && (

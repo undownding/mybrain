@@ -404,15 +404,29 @@
   color: var(--muted);
   font-size: 13px;
   line-height: 1.65;
-  margin: 0 0 10px;
+  margin-bottom: 8px;
   white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 .chatSteps summary {
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 6px;
+  list-style: none;
+}
+.chatSteps summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.stepsHeading {
   display: flex;
   align-items: center;
   gap: 7px;
-  width: fit-content;
-  list-style: none;
+  min-height: 30px;
+}
+.stepsHeading small {
+  flex: none;
 }
 .chatSteps summary::-webkit-details-marker,
 .sideGroup summary::-webkit-details-marker {
@@ -429,12 +443,27 @@
 .sideGroup[open] summary svg {
   transform: rotate(90deg);
 }
-.chatSteps.active summary > span {
-  color: transparent;
-  background: var(--glint);
-  background-size: 270% 100%;
-  background-clip: text;
-  animation: chatGlint 1.7s linear infinite;
+.chatSteps.active .stepsLabel,
+.chatSteps.active .stepsHeading > svg:first-child {
+  color: var(--blue);
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .chatSteps.active .stepsLabel {
+    color: transparent;
+    background: var(--glint);
+    background-size: 270% 100%;
+    background-clip: text;
+    animation: chatGlint 2s linear infinite;
+  }
+  .chatSteps[open] ol {
+    animation: stepsReveal 0.18s ease-out;
+  }
+}
+@keyframes stepsReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
 }
 @keyframes chatGlint {
   from {
@@ -444,45 +473,76 @@
     background-position: -50% center;
   }
 }
-.chatSteps.active summary > svg:first-child {
-  color: var(--blue);
+.chatSteps.failed .stepsHeading > svg:first-child,
+.stepsHeading .stepsError {
+  color: var(--red);
 }
-.chatSteps.failed summary {
-  color: var(--amber);
+.stepPreview,
+.stepName {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+}
+.stepPreview {
+  margin-left: 22px;
+}
+.chatSteps[open] .stepPreview {
+  display: none;
 }
 .chatSteps ol {
-  margin: 9px 0 13px 6px;
-  padding: 2px 0 2px 18px;
-  border-left: 1px solid var(--line);
+  margin-block: 8px 14px;
+  max-width: 36rem;
 }
 .chatSteps li {
-  display: flex;
-  align-items: baseline;
-  gap: 9px;
-  margin: 6px 0;
+  --status: var(--blue);
+  position: relative;
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.chatSteps li:not(:last-child) {
+  padding-bottom: 14px;
+}
+.chatSteps li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 21px;
+  bottom: 0;
+  width: 1px;
+  background: var(--strong-line);
+}
+.chatSteps li[data-status='done'] {
+  --status: var(--green);
+}
+.chatSteps li[data-status='error'] {
+  --status: var(--red);
 }
 .chatSteps li > svg {
-  align-self: flex-start;
   margin-top: 3px;
-}
-.chatSteps li > div {
-  flex: 1;
-  min-width: 0;
+  color: var(--status);
 }
 .chatSteps li b {
   font-weight: 500;
   color: var(--secondary);
 }
-.chatSteps li code {
+.chatSteps code {
   font-size: 11px;
-  background: var(--soft);
-  padding: 3px 5px;
+  background: var(--hover);
+  padding: 1px 5px;
   border-radius: 5px;
-  margin-left: 6px;
 }
 .chatSteps li p {
-  margin: 2px 0;
+  margin: 2px 0 0;
   font-size: 12px;
+}
+.chatSteps li small {
+  text-align: right;
+}
+.chatSteps li small span {
+  display: block;
+  color: var(--status);
 }
 .stepSpin {
   animation: stepSpin 1.2s linear infinite;
@@ -819,10 +879,8 @@
   .today .hero {
     --brief-motion: 0s;
   }
-  .chatSteps.active summary > span {
-    animation: none;
-    color: var(--blue);
-    background: none;
+  .chatSteps .stepsArrow {
+    transition: none;
   }
   .today .overviewPanel[open],
   .stepSpin {
@@ -881,11 +939,6 @@
 .foldToggle[aria-expanded='true'] svg {
   transform: rotate(180deg);
   margin-bottom: 0;
-}
-.foldToggle span {
-  padding-left: 4px;
-  color: var(--muted);
-  font-weight: 400;
 }
 .foldToggle:hover {
   text-decoration: underline;

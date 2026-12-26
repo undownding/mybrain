@@ -205,21 +205,39 @@ try {
   await button('发送今日消息').click()
   const steps = page.locator('.today-chat-log .chatSteps')
   const active = page.locator('.today-chat-log .chatSteps.active > summary')
+  const motion = () => active.locator('.stepsLabel').evaluate((el) => getComputedStyle(el).animationName)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await active.filter({ hasText: '正在思考' }).click()
-  assert.notEqual(await active.locator('span').evaluate((el) => getComputedStyle(el).animationName), 'none')
+  await active.filter({ hasText: '正在思考' }).waitFor()
+  assert.notEqual(await motion(), 'none')
+  await active.getByRole('timer').waitFor()
+  await active.press('Enter')
   await steps.locator('ol').getByText('思考', { exact: true }).waitFor()
+  await active.press('Space')
   showTool.resolve()
   await active.filter({ hasText: '调整白龙表情' }).waitFor()
-  await steps.getByText('mybrain.set_mood', { exact: true }).waitFor()
+  await active.getByText('mybrain.set_mood', { exact: true }).waitFor()
+  assert.equal(await steps.getAttribute('open'), null)
+  await active.click()
+  await steps.locator('li[data-status="running"]').getByText('mybrain.set_mood', { exact: true }).waitFor()
   await page.locator('.today-chat-log .turns').screenshot({ path: 'test-results/activity.png' })
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  assert.equal(await active.locator('span').evaluate((el) => getComputedStyle(el).animationName), 'none')
+  assert.equal(await motion(), 'none')
+  assert.equal(
+    await steps
+      .locator('.stepSpin')
+      .first()
+      .evaluate((el) => getComputedStyle(el).animationName),
+    'none',
+  )
   showAnswer.resolve()
   await page.locator('.today-chat-log .chatMarkdown strong').filter({ hasText: '今日测试结果' }).waitFor()
   await active.waitFor({ state: 'hidden' })
+  await steps.locator('li[data-status="done"]').getByText('mybrain.set_mood', { exact: true }).waitFor()
+  assert.equal(await steps.locator('.stepPreview').count(), 0)
   await page.reload()
-  await steps.locator('summary').filter({ hasText: '已思考' }).click()
+  await steps.locator('summary').filter({ hasText: '已思考' }).waitFor()
+  assert.equal(await steps.getAttribute('open'), null)
+  await steps.locator('summary').click()
   await steps.getByText('mybrain.set_mood', { exact: true }).waitFor()
   fixtures = true
   const snapshot = async (): Promise<AppData> => (await page.request.get(origin + '/api/work/today')).json()
@@ -332,8 +350,15 @@ try {
   await page.goto(projectUrl)
   await rejectCredential('project')
   nextTool = { name: 'update_settings', args: { digestTime: '09:00', weekends: false } }
-  await submit('project', '把工作日晨报安排在早上九点，周末停一下')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const [liveReply] = await Promise.all([
+    page.waitForSelector('.log .chatMarkdown:has([data-reveal])'),
+    submit('project', '把工作日晨报安排在早上九点，周末停一下'),
+  ])
   await pending.filter({ hasText: '09:00' }).waitFor()
+  assert.ok(await liveReply.evaluate((el) => el.isConnected && !el.querySelector('[data-reveal]')))
+  assert.equal(await page.locator('.log .bubble.assistant').count(), 1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   assert.equal((await snapshot()).settings.digestTime, '08:30')
   await page.reload()
   await pending.waitFor()
@@ -349,6 +374,16 @@ try {
   const updated = (await snapshot()).settings
   assert.equal(updated.digestTime, '09:00')
   assert.equal(updated.weekends, false)
+
+  const description = '核对长卡片和普通发言的显示范围。\n'.repeat(25)
+  nextTool = { name: 'create_issue', args: { projectId, title: '复测长消息', body: description } }
+  await submit('project', '请创建复测事项。\n' + description.trim())
+  assert.equal(await page.locator('.log .bubble.user .chatFold').count(), 0)
+  await pending.getByRole('button', { name: '展开核对详情' }).waitFor()
+  assert.equal(await pending.getByRole('button', { name: '确认执行' }).count(), 0)
+  await pending.getByRole('button', { name: '展开核对详情' }).click()
+  await pending.getByRole('button', { name: '取消' }).click()
+  await rejected.waitFor()
 
   const share = page.getByRole('checkbox', { name: '允许 ChatGPT 读取附件' })
   const attach = async (token: string) => {

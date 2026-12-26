@@ -370,12 +370,11 @@ async function mobile(page: Page) {
 }
 
 async function todayConversation(page: Page) {
-  // Deliver a burst in one response. Hold back the persisted history so the
-  // user can open the live message before the regular history refresh.
+  // Hold back history so we can inspect the live reply and its handoff.
   const endpoint = address + '/api/work/chat'
   const release = Promise.withResolvers<void>()
   const question = '帮我检查项目进展'
-  const answer = '第一段\n\n' + '项目进展 🐉\n'.repeat(32) + '报告结束'
+  const answer = '第一段\n\n' + '项目进展 🐉\n'.repeat(32) + '**报告结束**'
   const operation = {
     id: 'preview',
     title: '核对代码变更',
@@ -409,15 +408,24 @@ async function todayConversation(page: Page) {
     const log = page.getByRole('log')
     const input = page.getByLabel('今日消息', { exact: true })
     await input.fill(question)
+    const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+    const fading =
+      !reduced &&
+      page.waitForFunction(() =>
+        Array.from(document.querySelectorAll('.chatMarkdown [data-reveal]')).some((el) => {
+          const opacity = Number(getComputedStyle(el).opacity)
+          return el.getAnimations().length && opacity > 0 && opacity < 1
+        }),
+      )
     await input.press('Enter')
+    if (fading) await fading
     const expandBanner = page.getByRole('button', { name: '展开白龙简报' })
     await expandBanner.waitFor()
-    const expand = log.getByRole('button', { name: /展开全文/ })
-    await expand.click()
-    const collapse = log.getByRole('button', { name: '收起全文' })
-    await collapse.waitFor()
     const live = await log.locator('.chatMarkdown').elementHandle()
-    await log.getByText('报告结束', { exact: false }).waitFor()
+    await log.locator('strong').filter({ hasText: '报告结束' }).waitFor()
+    if (reduced) assert.equal(await log.locator('[data-reveal]').count(), 0)
+    assert.equal(await log.locator('.chatFold').count(), 0)
+    assert.ok(await live.evaluate((el) => el.scrollHeight > 400 && el.scrollHeight <= el.clientHeight + 1))
     await log.evaluate((el) => {
       el.scrollTop = 0
     })
@@ -427,9 +435,9 @@ async function todayConversation(page: Page) {
     await card.waitFor()
     assert.equal(await log.locator('.bubble').count(), 2)
     assert.ok(await live.evaluate((el) => el.isConnected), '流式正文和历史应复用同一节点')
-    assert.ok(await collapse.isVisible(), '同步历史时保留手动展开的消息')
+    assert.equal(await log.locator('[data-reveal]').count(), 0)
+    assert.equal(await log.locator('.chatFold').count(), 1)
     assert.equal(await log.evaluate((el) => el.scrollTop), 0)
-    await collapse.click()
     assert.equal(await card.getByRole('button', { name: '确认执行' }).count(), 0)
     await log.evaluate((el) => {
       el.scrollTop = el.scrollHeight
@@ -445,7 +453,12 @@ async function todayConversation(page: Page) {
     await input.fill(answer)
     await input.press('Enter')
     await log.getByText('收到', { exact: true }).waitFor()
-    await log.locator('.user').getByRole('button', { name: '展开全文' }).waitFor()
+    const longQuestion = log.locator('.bubble.user').last()
+    assert.equal(await longQuestion.textContent(), answer)
+    assert.equal(await longQuestion.locator('.chatFold').count(), 0)
+    assert.ok(
+      await longQuestion.evaluate((el) => el.scrollHeight > 400 && el.scrollHeight <= el.clientHeight + 1),
+    )
     assert.ok(await page.getByRole('button', { name: '收起白龙简报' }).isVisible())
     assert.equal(posts, 2)
     await fits(page, '今日长消息')

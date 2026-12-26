@@ -2,8 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { DiscoveryButton } from './Discovery'
 import type { Activity } from '../server/chat-activity'
 import { ActivitySteps, MarkdownReply } from './ChatReply'
-import { ChatFold } from './ChatFold'
-import { chatStream } from './chat-stream'
+import { chatStream, type ChatFrame } from './chat-stream'
 import { ChatOperations } from './ChatOperations'
 import {
   encodeAttachments,
@@ -117,7 +116,7 @@ function ProjectChoice({
   )
 }
 
-type TimelineMessage = Pick<TodayMessage, 'id' | 'role' | 'text'> & Partial<TodayMessage>
+type TimelineMessage = Pick<TodayMessage, 'id' | 'role'> & Partial<TodayMessage> & ChatFrame
 
 const TodayBubble = memo(function TodayBubble({
   m,
@@ -146,17 +145,13 @@ const TodayBubble = memo(function TodayBubble({
       {m.role === 'assistant' ? (
         <>
           <ActivitySteps items={m.activities || []} live={m.id < 0 && !m.text} />
-          {m.text && (
-            <ChatFold streaming={m.id < 0}>
-              <MarkdownReply text={m.text} />
-            </ChatFold>
-          )}
+          {m.text && <MarkdownReply text={m.text} fades={m.fades} />}
           <ChatOperations operations={m.operations} scope="today" onRefresh={syncHistory} />
         </>
       ) : (
         <>
           {files ? <LocalAttachments files={files} /> : <MessageAttachments files={m.attachments} />}
-          {m.text && <ChatFold>{m.text}</ChatFold>}
+          {m.text}
         </>
       )}
       {m.role === 'assistant' && memo && data.memories.some((entry) => entry.id === memo.memoryId) && (
@@ -200,11 +195,10 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
     text: string
     files: File[]
   } | null>(null)
-  // Reuse the same bubbles when the persisted pair arrives. A reader may
-  // already have expanded a long reply or opened the live activity steps.
+  // Keep the reader's activity disclosure open when history arrives.
   const [localKeys, setLocalKeys] = useState<Record<number, string>>({})
   const attachments = useChatAttachments(!!pending, data.connected, draft)
-  const [reply, stream] = useState('')
+  const [reply, stream] = useState<ChatFrame>({ text: '' })
   const [error, report] = useState('')
   const [credential, setCredential] = useState(false)
   const [loadingOlder, paging] = useState(false)
@@ -220,7 +214,7 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
       ? [
           ...messages,
           { id: -1, role: 'user', text: pending.text },
-          { id: -2, role: 'assistant', text: reply, activities },
+          { id: -2, role: 'assistant', ...reply, activities },
         ]
       : messages
 
@@ -257,7 +251,7 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
         if (finished && !finished.aborted) {
           turn.current = null
           setPending(null)
-          stream('')
+          stream({ text: '' })
         }
       }
     }
@@ -323,7 +317,7 @@ export function TodayChat({ onSent }: { onSent: () => void }) {
     report('')
     setCredential(false)
     setPending({ key: request.requestId, text, reset, files })
-    stream('')
+    stream({ text: '' })
     if (!resetButton) type('')
     if (!reset) express('thinking')
     const output = chatStream(signal, stream)

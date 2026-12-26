@@ -177,12 +177,15 @@ it('streams responses and mood only inside the selected project and requires con
     delta?.('已完成')
     return '已完成'
   })
-  expect(await say(id, '进展如何')).toEqual([
+  const events = await say(id, '进展如何')
+  expect(events).toEqual([
+    { userId: (await snapshot()).messages[0].id },
     { mood: 'celebrate' },
     { delta: '已完成' },
     expect.objectContaining({ done: true, mood: 'celebrate' }),
   ])
   expect((await snapshot()).messages.at(-1)).toMatchObject({
+    id: events.at(-1).replyId,
     role: 'assistant',
     text: '已完成',
     mood: 'celebrate',

@@ -149,6 +149,7 @@ export async function converse(
   if (!source) return send({ done: true, duplicate: true })
   if (source.receipt)
     return send({ done: true, memo: source.receipt, issueId: source.receipt.issueId, mood: 'happy' })
+  send({ userId: source.sourceId })
   let mood = 'idle',
     answer = ''
   let used: Memory[] = []
@@ -224,7 +225,7 @@ export async function converse(
       : '已保存对话。当前为本地模式，可勾选「存为备忘」。连接 ChatGPT 后可以继续向我提问。'
     mood = hits.length ? 'thinking' : 'idle'
   }
-  tx(ctx, () => {
+  const replyId = tx(ctx, () => {
     if (generation !== reset() || !one(ctx, 'SELECT 1 FROM messages WHERE id=?', source.sourceId)) return
     const reply = insertMessage(ctx, projectId, 'assistant', answer, mood)
     bindOperations(ctx, projectId, source.sourceId, reply)
@@ -238,8 +239,9 @@ export async function converse(
       )
     for (const m of used)
       write(ctx, 'INSERT OR IGNORE INTO response_sources SELECT ?,id FROM memories WHERE id=?', reply, m.id)
+    return reply
   })
-  send({ done: true, mood, memo: session.savedMemo, issueId: session.savedMemo?.issueId })
+  send({ done: true, replyId, mood, memo: session.savedMemo, issueId: session.savedMemo?.issueId })
 }
 export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest) => Space) {
   const api = '/api/:space'

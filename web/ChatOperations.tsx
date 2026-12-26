@@ -242,7 +242,7 @@ function Operation({
           {label}
         </span>
       </div>
-      {scope === 'today' ? <ChatFold label={pending ? '核对详情' : '详情'}>{preview}</ChatFold> : preview}
+      <ChatFold label={pending ? '核对详情' : '详情'}>{preview}</ChatFold>
       {action && receipt}
       {error && (pending || optional) && (
         <p role="alert" className="operationError">

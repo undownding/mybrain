@@ -1,15 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 
-export function ChatFold({
-  children,
-  label = '全文',
-  streaming = false,
-}: {
-  children: ReactNode
-  label?: string
-  streaming?: boolean
-}) {
+export function ChatFold({ children, label }: { children: ReactNode; label: string }) {
   const id = useId()
   const preview = useRef<HTMLDivElement>(null)
   const [long, setLong] = useState(false)
@@ -52,7 +44,6 @@ export function ChatFold({
           <ChevronDown size={15} />
           {open ? '收起' : '展开'}
           {label}
-          {streaming && !open && <span>正在生成…</span>}
         </button>
       )}
     </div>
