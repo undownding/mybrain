@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { recordTitle } from './record-title.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { all, one, settings, tx, write } from './db.ts'
 import { connected, execute, discard } from './agent.ts'
@@ -24,6 +26,12 @@ function event(ctx: Space, id: string, kind: string, text: string) {
     Date.now(),
   )
 }
+export const runTitle = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^[^\r\n\u2028\u2029]+$/)
 export function propose(
   ctx: Space,
   issueId: string,
@@ -31,6 +39,7 @@ export function propose(
   goal: string,
   acceptance: string,
   plan?: TaskGit,
+  title = recordTitle(goal),
 ) {
   const issue = lookup<Issue>(ctx, 'issues', issueId)
   const repo = lookup<Repo>(ctx, 'repos', repoId)
@@ -40,11 +49,12 @@ export function propose(
   return tx(ctx, () => {
     write(
       ctx,
-      "INSERT INTO runs(id,issueId,projectId,repoId,goal,acceptance,status,createdAt,updatedAt) VALUES(?,?,?,?,?,?,'proposed',?,?)",
+      "INSERT INTO runs(id,issueId,projectId,repoId,title,goal,acceptance,status,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,'proposed',?,?)",
       id,
       issue.id,
       issue.projectId,
       repo.id,
+      title,
       goal,
       acceptance,
       t,

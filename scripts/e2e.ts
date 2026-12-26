@@ -128,13 +128,16 @@ async function heroToggle(page: Page, phone: boolean) {
   const hero = page.locator('.today .hero')
   await hero.waitFor()
   const toggle = hero.locator('.heroToggle')
-  if (!phone) {
-    assert.ok(await toggle.isHidden())
-    return
-  }
+  const animate = () =>
+    hero.evaluate(async (el) => {
+      const animations = el.getAnimations()
+      await Promise.all(animations.map((a) => a.finished))
+      return animations.length
+    })
   const original = page.viewportSize()!
-  for (const viewport of [{ width: 320, height: 568 }, original]) {
+  for (const viewport of phone ? [{ width: 320, height: 568 }, original] : [original]) {
     await page.setViewportSize(viewport)
+    await animate()
     const full = await hero.boundingBox()
     const button = await toggle.boundingBox()
     const pet = await hero.locator('.pet').boundingBox()
@@ -144,7 +147,8 @@ async function heroToggle(page: Page, phone: boolean) {
     assert.ok(pet.x + pet.width <= button.x || pet.y + pet.height <= button.y + 1)
     const content = await hero.locator('.heroText').innerText()
     for (let i = 0; i < 2; i++) {
-      await hero.getByRole('button', { name: '收起白龙简报', expanded: true }).tap()
+      await hero.getByRole('button', { name: '收起白龙简报', expanded: true }).click()
+      assert.equal((await animate()) > 0, !phone, '简报收起动画应遵循减少动态设置')
       const compact = await hero.boundingBox()
       const avatar = await hero.locator('.pet').boundingBox()
       const text = await hero.locator('.heroText').boundingBox()
@@ -165,7 +169,8 @@ async function heroToggle(page: Page, phone: boolean) {
         })
         assert.ok(singleLine)
       }
-      await expand.tap()
+      await expand.click()
+      assert.equal((await animate()) > 0, !phone, '简报展开动画应遵循减少动态设置')
       assert.equal((await hero.boundingBox())?.height, full.height)
       assert.equal(await hero.locator('.heroText').innerText(), content)
     }
@@ -262,7 +267,7 @@ async function desktop(page: Page) {
   assert.equal(settings.digestTime, '09:00')
   assert.equal(settings.weekends, false)
   await page.keyboard.press('Control+k')
-  await dialog.getByPlaceholder('搜索项目、事项、记忆和对话').fill('登录')
+  await dialog.getByPlaceholder('搜索项目、事项、执行记录、记忆和对话').fill('登录')
   await dialog.getByText(memo, { exact: false }).first().waitFor()
   await dialog.getByLabel('关闭').click()
   await navigate(page, 'issues')
@@ -364,6 +369,92 @@ async function mobile(page: Page) {
   await fits(page, '手机项目分组')
 }
 
+async function todayConversation(page: Page) {
+  // Deliver a burst in one response. Hold back the persisted history so the
+  // user can open the live message before the regular history refresh.
+  const endpoint = address + '/api/work/chat'
+  const release = Promise.withResolvers<void>()
+  const question = '帮我检查项目进展'
+  const answer = '第一段\n\n' + '项目进展 🐉\n'.repeat(32) + '报告结束'
+  const operation = {
+    id: 'preview',
+    title: '核对代码变更',
+    state: 'pending',
+    detail: '文件变更\n'.repeat(32),
+  }
+  let posts = 0
+  await page.route(endpoint, async (route) => {
+    if (route.request().method() === 'POST') {
+      posts++
+      const events =
+        posts === 1
+          ? [{ delta: answer }, { done: true, userId: 1, replyId: 2 }]
+          : [{ delta: '收到' }, { done: true, userId: 3, replyId: 4 }]
+      return route.fulfill({
+        contentType: 'application/x-ndjson',
+        body: events.map((event) => JSON.stringify(event)).join('\n'),
+      })
+    }
+    if (posts) await release.promise
+    const messages = [
+      { id: 1, role: 'user', text: question },
+      { id: 2, role: 'assistant', text: answer, operations: [operation] },
+      { id: 3, role: 'user', text: answer },
+      { id: 4, role: 'assistant', text: '收到' },
+    ].slice(0, posts * 2)
+    await route.fulfill({ json: { messages, hasMore: false, expiresAt: null } })
+  })
+  try {
+    await navigate(page, 'today')
+    const log = page.getByRole('log')
+    const input = page.getByLabel('今日消息', { exact: true })
+    await input.fill(question)
+    await input.press('Enter')
+    const expandBanner = page.getByRole('button', { name: '展开白龙简报' })
+    await expandBanner.waitFor()
+    const expand = log.getByRole('button', { name: /展开全文/ })
+    await expand.click()
+    const collapse = log.getByRole('button', { name: '收起全文' })
+    await collapse.waitFor()
+    const live = await log.locator('.chatMarkdown').elementHandle()
+    await log.getByText('报告结束', { exact: false }).waitFor()
+    await log.evaluate((el) => {
+      el.scrollTop = 0
+    })
+    await page.getByRole('button', { name: '回到最新消息' }).waitFor()
+    release.resolve()
+    const card = log.getByRole('article', { name: operation.title })
+    await card.waitFor()
+    assert.equal(await log.locator('.bubble').count(), 2)
+    assert.ok(await live.evaluate((el) => el.isConnected), '流式正文和历史应复用同一节点')
+    assert.ok(await collapse.isVisible(), '同步历史时保留手动展开的消息')
+    assert.equal(await log.evaluate((el) => el.scrollTop), 0)
+    await collapse.click()
+    assert.equal(await card.getByRole('button', { name: '确认执行' }).count(), 0)
+    await log.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+    })
+    await page.getByRole('button', { name: '回到最新消息' }).waitFor({ state: 'hidden' })
+    const before = await card.boundingBox()
+    await card.getByRole('button', { name: '展开核对详情' }).click()
+    await page.getByRole('button', { name: '回到最新消息' }).waitFor()
+    const after = await card.boundingBox()
+    assert.ok(before && after && Math.abs(before.y - after.y) < 2, '展开时保留阅读位置')
+    await card.getByRole('button', { name: '确认执行' }).waitFor()
+    await expandBanner.click()
+    await input.fill(answer)
+    await input.press('Enter')
+    await log.getByText('收到', { exact: true }).waitFor()
+    await log.locator('.user').getByRole('button', { name: '展开全文' }).waitFor()
+    assert.ok(await page.getByRole('button', { name: '收起白龙简报' }).isVisible())
+    assert.equal(posts, 2)
+    await fits(page, '今日长消息')
+  } finally {
+    release.resolve()
+    await page.unroute(endpoint)
+  }
+}
+
 async function exercise(browser: Browser, phone: boolean) {
   const context = await browser.newContext({
     viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
@@ -390,6 +481,7 @@ async function exercise(browser: Browser, phone: boolean) {
     await page.locator('.memory').getByText(memo, { exact: true }).first().waitFor()
     await fits(page, '记忆')
     if (phone) await mobile(page)
+    await todayConversation(page)
     await page.waitForFunction(() => !!navigator.serviceWorker?.controller)
     const cached = await page.evaluate(async () => {
       const names = await caches.keys()

@@ -60,6 +60,7 @@ beforeEach(() => {
     status: 'running',
     threadId: null,
     worktree: null,
+    title: 'modify',
     goal: 'modify',
     acceptance: 'test',
     diff: '',

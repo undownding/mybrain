@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { one, write, tx } from './db.ts'
+import { all, one, write, tx } from './db.ts'
 import type { Space, Issue, Memory } from './contracts.ts'
 import { lookup, fail } from './tasks.ts'
 import { forgetDerived } from './evidence.ts'
-import { issueFields, saveIssueText } from './issue-details.ts'
+import { issueFields, issueParts, saveIssueText } from './issue-details.ts'
 const id = z.string().min(1).max(128)
 const title = z.string().trim().min(1).max(2000)
 const short = z.string().trim().max(100)
@@ -35,17 +35,18 @@ const repoSchema = z.object({
     .max(900)
     .regex(/^(\/[^\0\n]+)?$/),
 })
-const issueSchema = z.object({
-  ...issueFields,
-  title,
-  projectId: id,
-  dueAt: stamp.optional(),
-  status: status.default('inbox'),
-})
 const link = z
   .string()
   .regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/i)
   .nullable()
+const issueSchema = z.object({
+  ...issueFields,
+  title,
+  projectId: id,
+  prUrl: link.optional(),
+  dueAt: stamp.optional(),
+  status: status.default('inbox'),
+})
 const issuePatch = z.object({
   ...issueFields,
   id,
@@ -110,9 +111,27 @@ export function removeRepo(ctx: Space, v: { id: string }) {
     write(ctx, 'DELETE FROM pulls WHERE slug NOT IN (SELECT slug FROM repos)')
   })
 }
-export const updateIssue = (ctx: Space, v: z.infer<typeof issuePatch>) =>
+export function normalizeIssuePatch(ctx: Space, patch: z.infer<typeof issuePatch>) {
+  if (!patch.title || patch.body) return patch
+  const parts = issueParts(patch.title)
+  // A title-only edit must preserve an existing body. Explicitly clearing
+  // that body must also work, even if the old title is long.
+  if (!parts.body || one(ctx, 'SELECT 1 FROM issue_bodies WHERE issueId=?', patch.id)) return patch
+  return { ...patch, ...parts }
+}
+export const updateIssue = (ctx: Space, patch: z.infer<typeof issuePatch>) =>
   tx(ctx, () => {
+    const v = normalizeIssuePatch(ctx, patch)
     const issue = { ...lookup<Issue>(ctx, 'issues', v.id), ...v }
+    if (
+      v.status === 'done' &&
+      one(
+        ctx,
+        "SELECT 1 FROM runs WHERE issueId=? AND status IN ('running','approval','review','queued')",
+        v.id,
+      )
+    )
+      fail('请先处理关联任务的执行或验收。', 409)
     const updatedAt = Math.max(Date.now(), issue.updatedAt + 1)
     write(
       ctx,
@@ -211,14 +230,27 @@ export const saveMemory = (ctx: Space, v: z.infer<typeof memo>) =>
             'DELETE FROM suggestions WHERE issueId IN (SELECT id FROM issues WHERE sourceId=?)',
             old.sourceId,
           )
-          write(
+          // Only keep a generated issue in sync while neither field was edited independently.
+          const previous = issueParts(old.text)
+          const next = issueParts(v.text)
+          const linked = all<{ id: string }>(
             ctx,
-            'UPDATE issues SET title=?,updatedAt=? WHERE sourceId=? AND title=?',
-            v.text.slice(0, 2000),
-            Date.now(),
+            `SELECT i.id FROM issues i LEFT JOIN issue_bodies b ON b.issueId=i.id
+             WHERE i.sourceId=? AND i.title=? AND coalesce(b.body,'')=?`,
             old.sourceId,
-            old.text.slice(0, 2000),
+            previous.title,
+            previous.body,
           )
+          for (const issue of linked) {
+            write(
+              ctx,
+              'UPDATE issues SET title=?,updatedAt=max(updatedAt+1,?) WHERE id=?',
+              next.title,
+              Date.now(),
+              issue.id,
+            )
+            saveIssueText(ctx, issue.id, next)
+          }
         }
       }
       write(ctx, 'INSERT INTO versions VALUES(?,?,?,?)', old.id, old.version, old.text, old.updatedAt)

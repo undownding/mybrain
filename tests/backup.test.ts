@@ -47,7 +47,7 @@ it('备份时包含 WAL 记录和相簿，恢复前重放遗忘，不恢复密�
   write(ctx, "INSERT INTO issues VALUES('i','p','Task','doing',NULL,?,?,NULL,NULL,NULL)", now, now)
   write(
     ctx,
-    "INSERT INTO runs VALUES('r','i','p','repo','goal','test','queued',NULL,NULL,'','',?,?)",
+    "INSERT INTO runs VALUES('r','i','p','repo','goal','test','queued',NULL,NULL,'','',?,?,'任务标题')",
     now,
     now,
   )
@@ -68,7 +68,10 @@ it('备份时包含 WAL 记录和相簿，恢复前重放遗忘，不恢复密�
   const restored = openSpace('work', target)
   try {
     expect(one(restored, 'SELECT name FROM projects')).toEqual({ name: 'SampleProject' })
-    expect(one(restored, 'SELECT status FROM runs')).toEqual({ status: 'interrupted' })
+    expect(one(restored, 'SELECT status,title FROM runs')).toEqual({
+      status: 'interrupted',
+      title: '任务标题',
+    })
     expect(recall(restored, 'p', '秘密')).toEqual([])
     expect(all(restored, 'SELECT * FROM messages')).toEqual([])
   } finally {

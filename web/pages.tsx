@@ -1,53 +1,34 @@
 import { useEffect, useState, useRef } from 'react'
 import { DiscoveryButton } from './Discovery'
-import type { Issue, Project, Status } from '../server/contracts'
+import type { Issue, Project } from '../server/contracts'
 import {
   ArrowRight,
   ArrowUp,
   Check,
-  ChevronDown,
   ChevronRight,
   ChevronUp,
   CircleDot,
   Clock3,
-  Columns3,
   FolderPlus,
   GitPullRequest,
   GitBranch,
   Layers,
-  List,
   X,
   PanelRightOpen,
   Pencil,
   Pin,
-  Search,
-  ListChecks,
   NotebookText,
   FileCheck2,
   GitFork,
   BookText,
   Plus,
   RefreshCw,
-  Rocket,
   Sparkles,
   Sun,
   SunMoon,
   Zap,
 } from 'lucide-react'
-import {
-  Issues,
-  issueKeywords,
-  IssueSummary,
-  TodoList,
-  Empty,
-  ago,
-  go,
-  useUI,
-  ProjectIcon,
-  runStates,
-  statuses,
-  type Popup,
-} from './common'
+import { Empty, ago, go, useUI, ProjectIcon, runStates, statuses, type Popup } from './common'
 import { Companion } from './companion'
 import { TodayChat } from './TodayChat'
 import { ActivitySteps, MarkdownReply } from './ChatReply'
@@ -60,6 +41,9 @@ import {
 } from './ChatAttachments'
 import type { Activity } from '../server/chat-activity'
 import { api, url } from './ui'
+import { ProjectFilter, RecordSearch } from './RecordFilters'
+import { Issues, Tasks } from './Issues'
+export { Tasks }
 import './records.css'
 
 function Progress({ p }: { p: Project }) {
@@ -94,6 +78,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
   }, [overview])
   const [expanded, expand] = useState(false)
   const [heroExpanded, setHeroExpanded] = useState(true)
+  const sent = useRef(false)
   const now = new Date(data.now)
   const timezone = data.settings.timezone
   const hours = Number(
@@ -131,7 +116,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
       type: 'run' as const,
       time: r.updatedAt,
       info: runStates[r.status],
-      title: r.goal,
+      title: r.title,
     })),
     ...data.memories
       .filter((m) => !m.sourceId)
@@ -177,7 +162,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
         <span className="stars" aria-hidden="true">
           ✦
         </span>
-        <div className="heroText">
+        <div className="heroText" id="today-brief">
           <div className="eyebrow">
             {hours > 5 && hours < 18 ? <Sun size={17} /> : <SunMoon size={17} />}
             {now.toLocaleDateString('zh-CN', {
@@ -198,14 +183,21 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
         <button
           type="button"
           className="heroToggle"
+          aria-controls="today-brief"
           aria-label={heroExpanded ? '收起白龙简报' : '展开白龙简报'}
           aria-expanded={heroExpanded}
           onClick={() => setHeroExpanded((value) => !value)}
         >
-          {heroExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+          <ChevronUp size={20} />
         </button>
       </section>
-      <TodayChat />
+      <TodayChat
+        onSent={() => {
+          if (sent.current) return
+          sent.current = true
+          setHeroExpanded(false)
+        }}
+      />
       {overview && (
         <dialog
           className="overviewPanel"
@@ -240,7 +232,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
               {needs.map((r) => (
                 <button key={r.id} className="entry" onClick={() => open({ type: 'run', id: r.id })}>
                   <Zap size={18} />
-                  <b className="grow truncate">{r.goal}</b>
+                  <b className="grow truncate">{r.title}</b>
                   <span className="state review">{runStates[r.status]}</span>
                 </button>
               ))}
@@ -411,167 +403,6 @@ export function Projects() {
     </>
   )
 }
-function RecordSearch({
-  label,
-  query,
-  change,
-}: {
-  label: string
-  query: string
-  change: (value: string) => void
-}) {
-  return (
-    <label className="recordSearch">
-      <Search size={16} />
-      <input
-        type="search"
-        className="field"
-        placeholder={label + '…'}
-        aria-label={label}
-        value={query}
-        onChange={(e) => change(e.target.value)}
-      />
-    </label>
-  )
-}
-
-function ProjectFilter({ value, select }: { value: string; select: (value: string) => void }) {
-  const { data } = useUI()
-  return (
-    <select className="field" value={value} aria-label="筛选项目" onChange={(e) => select(e.target.value)}>
-      <option value="">所有项目</option>
-      {data.projects.map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.name}
-        </option>
-      ))}
-    </select>
-  )
-}
-
-export function Tasks({ p }: { p?: Project }) {
-  const { data, open, save } = useUI()
-  const [board, set] = useState(false),
-    [pid, select] = useState(p?.id || ''),
-    [filter, filterBy] = useState(''),
-    [query, search] = useState('')
-  const key = query.trim().toLowerCase()
-  const items = data.issues.filter(
-    (i) =>
-      (!pid || i.projectId === pid) &&
-      (!filter || i.status === filter) &&
-      (!key || issueKeywords(i).toLowerCase().includes(key)),
-  )
-  const options = Object.keys(statuses) as Status[]
-  return (
-    <div className="stack issuePage">
-      <div className="toolbar recordFilters">
-        <RecordSearch label="搜索事项" query={query} change={search} />
-        {!p && <ProjectFilter value={pid} select={select} />}
-        {!board && (
-          <select
-            className="field"
-            value={filter}
-            aria-label="筛选状态"
-            onChange={(e) => filterBy(e.target.value)}
-          >
-            <option value="">全部状态</option>
-            {options.map((s) => (
-              <option key={s} value={s}>
-                {statuses[s]}
-              </option>
-            ))}
-          </select>
-        )}
-        <div className="seg">
-          <button className={!board ? 'on' : ''} aria-pressed={!board} onClick={() => set(false)}>
-            <List />
-            列表
-          </button>
-          <button
-            className={board ? 'on' : ''}
-            aria-pressed={board}
-            onClick={() => {
-              filterBy('')
-              set(true)
-            }}
-          >
-            <Columns3 />
-            看板
-          </button>
-        </div>
-        <button
-          className="btn primary"
-          onClick={() =>
-            open(data.projects.length ? { type: 'issue', pid: pid || undefined } : { type: 'project' })
-          }
-        >
-          <Plus size={16} />
-          添加事项
-        </button>
-      </div>
-      {board ? (
-        <div className="board">
-          {options.map((s) => {
-            const cards = items.filter((i) => i.status === s)
-            return (
-              <section
-                key={s}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault()
-                  const id = e.dataTransfer.getData('text')
-                  if (items.some((i) => i.id === id && i.status !== s))
-                    void save('/issues/update', { id, status: s }, '状态已更新')
-                }}
-              >
-                <h3>
-                  <span className={'lane ' + s} />
-                  {statuses[s]} <small>{cards.length}</small>
-                </h3>
-                {cards.map((i) => (
-                  <article
-                    key={i.id}
-                    className="panel"
-                    draggable
-                    onDragStart={(e) => e.dataTransfer.setData('text', i.id)}
-                  >
-                    <IssueSummary
-                      issue={i}
-                      project={p ? undefined : data.projects.find((pr) => pr.id === i.projectId)}
-                    />
-                    <TodoList issue={i} compact={(i.todos?.length ?? 0) > 3} />
-                  </article>
-                ))}
-              </section>
-            )
-          })}
-        </div>
-      ) : !items.length ? (
-        <div className="panel">
-          <Empty>没有符合条件的事项</Empty>
-        </div>
-      ) : (
-        [false, true].map((done) => {
-          const rows = items.filter((i) => (i.status === 'done') === done)
-          return (
-            !!rows.length && (
-              <section className="panel issueGroup" key={String(done)}>
-                <h2>
-                  {done ? <Check /> : <ListChecks />}
-                  {done ? '已完成' : '未完成'}
-                  <small>{rows.length}</small>
-                </h2>
-                <Issues items={rows} showProject={!p} />
-              </section>
-            )
-          )
-        })
-      )}
-    </div>
-  )
-}
-
 const memoryKinds = {
   note: ['笔记', NotebookText],
   fact: ['事实', FileCheck2],
@@ -668,37 +499,8 @@ export function MemoryPage({ p }: { p?: Project }) {
     </div>
   )
 }
-export function Runs() {
-  const { data, open } = useUI()
-  return (
-    <div className="panel pad">
-      {data.runs.map((r) => (
-        <button className="entry" key={r.id} onClick={() => open({ type: 'run', id: r.id })}>
-          <Rocket size={18} />
-          <div className="grow">
-            <strong>{r.goal}</strong>
-            <small>
-              {data.projects.find((p) => p.id === r.projectId)?.name} · {ago(r.updatedAt)}
-            </small>
-          </div>
-          <span
-            className={
-              'state ' +
-              (['approval', 'proposed'].includes(r.status)
-                ? 'review'
-                : r.status === 'failed'
-                  ? 'blocked'
-                  : '')
-            }
-          >
-            {runStates[r.status]}
-          </span>
-        </button>
-      ))}
-      {!data.runs.length && <Empty>从事项中选择「交给 Codex」，确认后在这里跟踪进度。</Empty>}
-    </div>
-  )
-}
+export { Runs } from './Runs'
+
 export function ProjectPage({ p }: { p: Project }) {
   const { data, open, refresh, notify } = useUI()
   const [tab, select] = useState('对话')

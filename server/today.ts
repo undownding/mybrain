@@ -384,7 +384,7 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
       const finish = result.note
         ? activity.start({ kind: 'tool', tool: 'mybrain.save_memo', label: '保存项目备忘' })
         : undefined
-      const memo = tx(ctx, () => {
+      const { memo, replyId } = tx(ctx, () => {
         const memo = result.note ? saveTodayMemo(ctx, result.note) : result.receipt
         if (memo && result.note) result.text = memoConfirmation(memo, result.summary)
         const committed =
@@ -422,10 +422,13 @@ export function registerToday(app: FastifyInstance, resolve: (req: FastifyReques
             message.lastInsertRowid,
             JSON.stringify(activity.items),
           )
-        return memo
+        return { memo, replyId: Number(message.lastInsertRowid) }
       })
+      if (result.localReview) send({ delta: result.text })
       send({
         done: true,
+        userId: id,
+        replyId,
         memo,
         mood: result.mood,
         config: result.config,

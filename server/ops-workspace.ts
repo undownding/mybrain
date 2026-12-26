@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { all, one, tx, write, settings } from './db.ts'
 import { invalid } from './ext-policy.ts'
-import { issueText, todoInput, todoPatch } from './issue-details.ts'
+import { duplicateIssue, issueParts, issueText, todoInput, todoPatch } from './issue-details.ts'
 import {
   insertIssue,
   mentionedProjects,
@@ -29,6 +29,7 @@ import {
   forget,
   issuePatch,
   issueSchema,
+  normalizeIssuePatch,
   memo,
   projectSchema,
   saveMemory,
@@ -322,31 +323,30 @@ export const workspaceTools: OpTool[] = [
   {
     name: 'create_issue',
     description:
-      '新建需跟进的事项。先查重。body 为正文，todos 为正文外的待办清单，新增待办省略 id。截止时间传带时区的 ISO 时间。',
+      '新建需跟进的事项。先查重。title 为简短的单行标题，body 为完整正文，prUrl 可关联项目仓库的 PR。todos 为正文外的待办清单，新增待办省略 id。截止时间传带时区的 ISO 时间。',
     schema: z.object({
       body: issueSchema.shape.body,
       todos: todoInput.optional(),
       projectId: key,
       title: issueSchema.shape.title,
+      prUrl: issueSchema.shape.prUrl,
       status: status.optional(),
       dueAt: time.optional(),
     }),
     prepare(c, a) {
       const p = project(c, a.projectId),
         v = issueSchema.parse({ ...a, dueAt: a.dueAt ? Date.parse(a.dueAt) : null })
-      return { title: '新建事项 · ' + p.name, detail: issuePreview(c, v), payload: { v, name: p.name } }
+      checkPR(c, p.id, v.prUrl)
+      return {
+        title: '新建事项 · ' + p.name,
+        detail: issuePreview(c, { ...v, ...issueParts(v.title, v.body) }),
+        payload: { v, name: p.name },
+      }
     },
     apply(c, { v: p, name }) {
       if (project(c, p.projectId).name !== name) invalid('项目名称已变化。')
-      if (
-        one(
-          c.ctx,
-          "SELECT 1 FROM issues WHERE projectId=? AND title=? AND status<>'done'",
-          p.projectId,
-          p.title,
-        )
-      )
-        invalid('同名事项已存在。')
+      checkPR(c, p.projectId, p.prUrl)
+      if (duplicateIssue(c.ctx, p.projectId, p.title)) invalid('同名事项已存在。')
       return {
         message: '已在「' + name + '」创建事项。',
         issueId: insertIssue(c.ctx, p),
@@ -375,7 +375,7 @@ export const workspaceTools: OpTool[] = [
       }
       for (const field of ['dueAt', 'snoozeUntil'])
         if (patch[field]) patch[field] = Date.parse(patch[field])
-      const changes = issuePatch.parse({ ...patch, id: issueId })
+      const changes = normalizeIssuePatch(c.ctx, issuePatch.parse({ ...patch, id: issueId }))
       checkPR(c, old.projectId, changes.prUrl)
       const previous = {
         ...old,
@@ -397,15 +397,6 @@ export const workspaceTools: OpTool[] = [
       const old = item(c, 'issues', changes.id)
       unchanged([old, project(c, old.projectId).name, settings(c.ctx).timezone], baseline)
       checkPR(c, old.projectId, changes.prUrl)
-      if (
-        changes.status === 'done' &&
-        one(
-          c.ctx,
-          "SELECT 1 FROM runs WHERE issueId=? AND status IN ('running','approval','review','queued')",
-          old.id,
-        )
-      )
-        invalid('请先处理关联任务的执行或验收。')
       updateIssue(c.ctx, changes)
       return { issueId: old.id, message: '事项已更新', status: changes.status ?? old.status }
     },

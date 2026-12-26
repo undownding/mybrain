@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { all, one, openSpace, saveSettings, settings, secret, setSecret, write } from '../server/db.ts'
 import { openWorkbench } from '../server/workbench.ts'
+import { issuesWithDetails } from '../server/issue-details.ts'
 import { prepareAttachments, storeAttachments } from '../server/chat-attachments.ts'
 import { deliver, initializePush } from '../server/evidence-push.ts'
 import type { Space } from '../server/contracts.ts'
@@ -98,4 +99,96 @@ it('rolls back the import on conflicting ids instead of mixing project records',
   expect(all(ctx, 'SELECT groupName FROM projects')).toEqual([{ groupName: '' }])
   expect(all(ctx, 'SELECT * FROM workbench_migrations')).toHaveLength(0)
   ctx.db.close()
+})
+
+it('upgrades an already unified workspace once, preserving edited bodies and recovering the full memo', () => {
+  const work = openSpace('work', root)
+  seed(work, 'w')
+  const text = '凭据改造 · ' + '核对环境设置'.repeat(380) + '最后一行'
+  const manual = '保留手写标题'.repeat(20)
+  work.db.exec(`CREATE TABLE workbench_migrations(name TEXT PRIMARY KEY);
+    INSERT INTO workbench_migrations VALUES('unify')`)
+  write(work, 'UPDATE memories SET text=?', text)
+  write(work, 'UPDATE issues SET title=?', text.slice(0, 2000))
+  write(work, 'UPDATE suggestions SET title=?', text.slice(0, 2000))
+  write(work, "INSERT INTO issues VALUES('edited','w',?,'done',NULL,2,2,NULL,NULL,NULL)", manual)
+  write(work, "INSERT INTO issue_bodies VALUES('edited','手写说明')")
+  work.db.close()
+  const first = openWorkbench(root)
+  try {
+    expect(issuesWithDetails(first)).toMatchObject([
+      { id: 'edited', title: manual, body: '手写说明' },
+      { id: 'w', title: '凭据改造', body: text, updatedAt: 1 },
+    ])
+    expect(one(first, 'SELECT title FROM suggestions')).toEqual({ title: '凭据改造' })
+    // The migration must not re-create a body removed by the user.
+    write(first, "DELETE FROM issue_bodies WHERE issueId='w'")
+    write(first, "UPDATE issues SET title=? WHERE id='w'", manual)
+  } finally {
+    first.db.close()
+  }
+  const again = openWorkbench(root)
+  try {
+    expect(issuesWithDetails(again)[1]).toMatchObject({ title: manual, body: '' })
+  } finally {
+    again.db.close()
+  }
+})
+
+it('imports runs without a title column and recovers the original issue separately from follow-ups', () => {
+  const legacy = openSpace('personal', root)
+  seed(legacy, 'p')
+  const goal = '移动端调研｜' + '检查横屏和竖屏。'.repeat(320)
+  const full = goal + '\n补充要求：补充截图'
+  legacy.db.exec(`ALTER TABLE runs DROP COLUMN title;
+    INSERT INTO repos VALUES('repo','p','','/example')`)
+  write(legacy, 'UPDATE issues SET sourceId=NULL,title=?', goal.slice(0, 2000))
+  write(
+    legacy,
+    `INSERT INTO runs(id,issueId,projectId,repoId,goal,acceptance,status,createdAt,updatedAt)
+      VALUES('run','p','p','repo',?,'核对','running',2,3)`,
+    full,
+  )
+  legacy.db.close()
+  const ctx = openWorkbench(root)
+  try {
+    expect(issuesWithDetails(ctx)[0]).toMatchObject({ id: 'p', title: '移动端调研', body: goal })
+    expect(one(ctx, 'SELECT title,goal,status FROM runs')).toEqual({
+      title: '移动端调研',
+      goal: full,
+      status: 'interrupted',
+    })
+    expect(all(ctx, 'PRAGMA foreign_key_check')).toEqual([])
+  } finally {
+    ctx.db.close()
+  }
+})
+
+it('adds titles to existing runs without changing their task text, results, or timestamps', () => {
+  const work = openSpace('work', root)
+  seed(work, 'w')
+  work.db.exec(`ALTER TABLE runs DROP COLUMN title;
+    INSERT INTO repos VALUES('repo','w','','/example')`)
+  const goal = '检查移动端布局\n\n保留完整的任务目标和测试要求。'
+  write(
+    work,
+    "INSERT INTO runs VALUES('old','w','w','repo',?,'核对','review',NULL,NULL,'+diff','已测试',2,3)",
+    goal,
+  )
+  work.db.close()
+  for (let pass = 0; pass < 2; pass++) {
+    const ctx = openWorkbench(root)
+    try {
+      expect(one(ctx, 'SELECT title,goal,status,summary,diff,updatedAt FROM runs')).toEqual({
+        title: '检查移动端布局',
+        goal,
+        status: 'review',
+        summary: '已测试',
+        diff: '+diff',
+        updatedAt: 3,
+      })
+    } finally {
+      ctx.db.close()
+    }
+  }
 })

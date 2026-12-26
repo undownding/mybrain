@@ -1,0 +1,314 @@
+.runList {
+  padding-inline: clamp(14px, 2vw, 24px);
+}
+.runList .entry strong,
+.runExcerpt,
+.runHeading h3,
+.runLog summary span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.runList .entry strong {
+  font-weight: 600;
+  font-size: 15px;
+}
+.runRow > svg {
+  color: var(--faint);
+}
+.runExcerpt {
+  -webkit-line-clamp: 1;
+  color: var(--secondary);
+  font-size: 13px;
+  margin-top: 3px;
+}
+
+/* Keep the review controls in view even for very large patches. */
+dialog.wide:has(.runModal) {
+  width: min(1140px, calc(100vw - 44px));
+}
+dialog.wide:has(.runModal) > section {
+  display: flex;
+  flex-direction: column;
+  height: min(90dvh, 940px);
+  padding: 20px 28px;
+}
+.runModal {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.runHeading,
+.runTabs button,
+.runFooter,
+.runCriteria h3,
+.runLog summary,
+.diffFile button,
+.runContext summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.runHeading h3 {
+  font-size: 17px;
+}
+.runHeading .pullLink {
+  flex: none;
+}
+.runByline {
+  margin-block: 5px 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.runTabs button small {
+  font-size: 11px;
+  padding-inline: 6px;
+  border-radius: 6px;
+  color: inherit;
+  background: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+.runTabs .active small {
+  background: var(--wash);
+}
+.runContents {
+  min-height: 80px;
+  flex: 1;
+  overflow: auto;
+  padding-block: 18px;
+  line-height: 1.75;
+}
+.runBody,
+.runInfo {
+  min-width: 0;
+}
+.runInfo {
+  font-size: 13px;
+  color: var(--secondary);
+}
+.runInfo > * + *,
+.runBody > * + * {
+  margin-top: 14px;
+}
+.runCriteria {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 14px;
+}
+.runCriteria h3 {
+  color: var(--ink);
+  margin-bottom: 5px;
+}
+.runCriteria h3 svg {
+  color: var(--blue);
+}
+.runCriteria p,
+.runContext p,
+.runLog p,
+.runApproval p {
+  white-space: pre-wrap;
+}
+.runContext summary {
+  font-weight: 550;
+  min-height: 32px;
+}
+.runContext div {
+  color: var(--secondary);
+  font-size: 13px;
+}
+.runContext div > * {
+  display: block;
+  margin-top: 7px;
+}
+.runContext p:first-child {
+  color: var(--ink);
+  font-size: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.runApproval {
+  background: var(--amber-bg);
+}
+.runFooter {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.runFooter small {
+  margin-right: auto;
+}
+.runFooter .formActions {
+  margin: 0;
+}
+.runLog summary::-webkit-details-marker,
+.runContext summary::-webkit-details-marker {
+  display: none;
+}
+.runModal [open] > summary > svg,
+.diffFile [aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.runLog summary:hover,
+.runContext summary:hover {
+  color: var(--blue);
+}
+.runLog li {
+  display: grid;
+  grid-template-columns: 62px 55px minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+  padding-block: 12px;
+  align-items: baseline;
+}
+.runLog li + li {
+  border-top: 1px solid var(--line);
+}
+.runLog time,
+.runLog li > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.runLog li > span {
+  color: var(--blue);
+  font-weight: 550;
+}
+.runLog summary small {
+  white-space: nowrap;
+}
+.runLog pre {
+  font-size: 12px;
+  white-space: pre-wrap;
+  padding: 12px;
+  margin-top: 8px;
+  background: var(--soft);
+  border-radius: 8px;
+}
+.diffFile {
+  border-radius: 10px;
+  border: 1px solid var(--strong-line);
+  overflow: hidden;
+}
+.diffFile:not(:first-child) {
+  margin-top: 10px;
+}
+.diffFile button {
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 550;
+  padding: 10px 14px;
+  background: var(--soft);
+}
+.diffFile button:hover {
+  background: var(--hover);
+}
+.diffFile button:focus-visible {
+  outline-offset: -3px;
+}
+.runDiff pre {
+  overflow-x: auto;
+  tab-size: 2;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.runDiff pre code {
+  display: block;
+  min-width: 100%;
+  width: max-content;
+}
+.runDiff pre span {
+  display: block;
+  padding-inline: 14px;
+}
+.runDiff .meta {
+  margin: 0;
+}
+.runDiff .hunk {
+  background: var(--wash);
+  color: var(--blue);
+}
+.runDiff .added,
+.runDiff .add {
+  color: var(--green);
+}
+.runDiff .add {
+  background: var(--green-bg);
+}
+.runDiff .remove {
+  color: var(--red);
+  background: var(--red-bg);
+}
+
+@media (min-width: 901px) {
+  .runContents:not(.fullDiff) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(285px, 31%);
+    gap: 28px;
+  }
+  .runInfo {
+    border-left: 1px solid var(--line);
+    padding-inline: 22px 8px;
+  }
+}
+@media (max-width: 900px) {
+  .runInfo {
+    margin-top: 16px;
+  }
+}
+@media (max-width: 780px) {
+  .runPage .recordFilters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .runRow {
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .runRow > svg,
+  .runTabs svg {
+    display: none;
+  }
+  dialog.wide:has(.runModal) {
+    width: calc(100vw - 20px);
+    max-width: none;
+    max-height: calc(100dvh - 24px);
+  }
+  dialog.wide:has(.runModal) > section {
+    height: calc(100dvh - 24px);
+    padding: 14px 16px;
+  }
+  .runHeading h3 {
+    font-size: 15px;
+  }
+  .runTabs.tabs {
+    justify-content: space-around;
+    gap: 6px;
+  }
+  .runTabs.tabs button {
+    gap: 4px;
+    font-size: 13px;
+  }
+  .runTabs button small {
+    padding-inline: 3px;
+  }
+  .runLog li {
+    grid-template-columns: auto 1fr;
+    gap: 4px 12px;
+  }
+  .runLog li > :last-child {
+    grid-column: 1/-1;
+  }
+  .runFooter .formActions {
+    width: 100%;
+  }
+  .runFooter .formActions .btn {
+    min-height: 38px;
+    flex: 1;
+    padding-inline: 6px;
+  }
+}

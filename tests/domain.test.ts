@@ -7,6 +7,7 @@ import { authDB, newCode } from '../server/pair.ts'
 import { openSpace, one, write } from '../server/db.ts'
 import { connected, chat, execute } from '../server/agent.ts'
 import { details, recover, runNext } from '../server/tasks.ts'
+import { recordTitle, taskText } from '../server/record-title.ts'
 import type { AppData, Space } from '../server/contracts.ts'
 
 vi.mock('../server/agent.ts', () => ({
@@ -209,6 +210,30 @@ it('streams responses and mood only inside the selected project and requires con
   expect((await get('/api/personal/today')).statusCode).toBe(404)
 })
 
+it('keeps a separate run title across list, detail and follow-ups without duplicating legacy goals', async () => {
+  const previous = details(ctx, await proposal()).run
+  const { issueId, repoId, acceptance } = previous
+  expect(previous.title).toBe(previous.goal)
+  const goal = '在手机和电脑上核对按钮布局。'
+  const title = '登录页回归'
+  const path = '/api/work/runs'
+  const input = { issueId, repoId, acceptance, title, goal }
+  expect((await post(path, { ...input, title: '不能\n换行' })).statusCode).toBe(400)
+  const { id } = (await post(path, input)).json()
+  expect((await snapshot()).runs.find((r) => r.id === id)).toMatchObject(input)
+  vi.mocked(connected).mockReturnValue(true)
+  expect((await act(id, 'confirm')).statusCode).toBe(200)
+  expect((await act(id, 'stop')).statusCode).toBe(200)
+  const followup = '记得验证深色模式'
+  expect((await post(path + '/action', { id, action: 'continue', followup })).statusCode).toBe(200)
+  const run = (await get(path + '/' + id)).json().run
+  expect(run).toMatchObject({ title, goal: goal + '\n补充要求：' + followup })
+  expect(taskText(run)).toBe(title + '\n\n' + run.goal)
+  const legacy = '核对交付内容 · ' + '该项说明需要完整保留。'.repeat(10)
+  const continued = legacy + '\n补充要求：' + followup
+  expect(taskText({ title: recordTitle(legacy), goal: continued })).toBe(continued)
+})
+
 it('separates initial approval, one-use tool approvals and final acceptance', async () => {
   const id = await proposal()
   expect(details(ctx, id).run.status).toBe('proposed')
@@ -241,6 +266,9 @@ it('separates initial approval, one-use tool approvals and final acceptance', as
     diff: '+code',
   })
   expect((await snapshot()).issues[0].status).toBe('review')
+  expect(
+    (await post('/api/work/issues/update', { id: result.run.issueId, status: 'done' })).statusCode,
+  ).toBe(409)
   expect((await act(id, 'accept')).statusCode).toBe(200)
   expect((await snapshot()).issues[0].status).toBe('done')
 })

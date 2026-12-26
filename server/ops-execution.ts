@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import { one, all, tx, write } from './db.ts'
-import { act, details, propose, removeRun } from './tasks.ts'
+import { act, details, propose, removeRun, runTitle } from './tasks.ts'
+import { taskText } from './record-title.ts'
 import { describeGit, previewGit, saveTaskGit, taskRefs } from './task-git.ts'
 import { insertIssue } from './memos.ts'
+import { duplicateIssue } from './issue-details.ts'
 import { key, offset, project, projectScope, item, version, unchanged } from './ops-guard.ts'
 import type { OpTool, OpContext } from './ops-types.ts'
 import { invalid } from './ext-policy.ts'
@@ -78,22 +80,14 @@ const verbs = {
 }
 function dispatchContext(
   c: OpContext,
-  a: { repoId: string; goal: string; issueId?: string; attachmentIds?: string[] },
+  a: { repoId: string; title?: string; goal: string; issueId?: string; attachmentIds?: string[] },
 ) {
   const repo = item(c, 'repos', a.repoId)
   if (!repo.path) invalid('派工需要绑定本地仓库。')
   const p = project(c, repo.projectId)
   const issue = a.issueId ? item(c, 'issues', a.issueId) : undefined
   if (issue && issue.projectId !== repo.projectId) invalid('事项和仓库不属于同一个项目。')
-  if (
-    !issue &&
-    one(
-      c.ctx,
-      "SELECT 1 FROM issues WHERE projectId=? AND title=? AND status<>'done'",
-      p.id,
-      a.goal.slice(0, 2000),
-    )
-  )
+  if (!issue && duplicateIssue(c.ctx, p.id, a.title ?? a.goal))
     invalid('已有同名事项。请查询并复用原事项。')
   const files = materials(c, p.id, a.attachmentIds ?? [])
   return { repo, projectName: p.name, issue, files }
@@ -147,7 +141,7 @@ export const executionTools: OpTool[] = [
       return {
         data: all(
           c.ctx,
-          `SELECT id,issueId,projectId,repoId,substr(goal,1,240) goal,status,substr(summary,1,360) summary,updatedAt FROM runs WHERE (?='' OR projectId=?) AND (?='' OR issueId=?) AND (?='' OR status=?) ORDER BY updatedAt DESC LIMIT 15 OFFSET ?`,
+          `SELECT id,issueId,projectId,repoId,title,substr(goal,1,240) goal,status,substr(summary,1,360) summary,updatedAt FROM runs WHERE (?='' OR projectId=?) AND (?='' OR issueId=?) AND (?='' OR status=?) ORDER BY updatedAt DESC LIMIT 15 OFFSET ?`,
           id,
           id,
           a.issueId ?? '',
@@ -179,6 +173,7 @@ export const executionTools: OpTool[] = [
           projectId: r.projectId,
           status: r.status,
           git,
+          title: r.title,
           goal: r.goal.slice(0, 1800),
           acceptance: r.acceptance,
           summary: r.summary.slice(0, 2400),
@@ -196,11 +191,12 @@ export const executionTools: OpTool[] = [
   {
     name: 'dispatch_task',
     description:
-      '拟定 Codex 任务。复用已有 issueId，写明 goal 和可测试的 acceptance。只附同意共享的文件。指定分支、PR 或移植时必须传 baseRef 和所需的 compareRef，只写在目标里无效。支持 HEAD、本地分支、完整提交号、pr/编号、origin/分支名（后两种实时查询 GitHub）。确认后才获取缺少的提交并派发。',
+      '拟定 Codex 任务。复用已有 issueId，用 title 概括任务，goal 写完整要求，acceptance 写可测试的验收标准。只附同意共享的文件。指定分支、PR 或移植时必须传 baseRef 和所需的 compareRef，只写在目标里无效。支持 HEAD、本地分支、完整提交号、pr/编号、origin/分支名（后两种实时查询 GitHub）。确认后才获取缺少的提交并派发。',
     schema: z.object({
       repoId: key,
       ...taskRefs,
       issueId: key.optional(),
+      title: runTitle.optional(),
       goal: z.string().trim().min(1).max(9000),
       acceptance: z.string().trim().min(1).max(2000),
       attachmentIds: z.array(key).max(6).optional(),
@@ -216,7 +212,7 @@ export const executionTools: OpTool[] = [
           codexNotice,
           describeGit(git),
           issue ? '原事项 · ' + issue.title : '将创建新事项',
-          '任务\n' + a.goal,
+          '任务\n' + taskText(a),
           '验收\n' + a.acceptance,
           '共享资料 · ' + (files.map((f) => f.name + (f.truncated ? '（截取）' : '')).join('、') || '无'),
         ].join('\n\n'),
@@ -230,8 +226,13 @@ export const executionTools: OpTool[] = [
         const { repo, files, issue } = snapshot
         const issueId =
           issue?.id ??
-          insertIssue(c.ctx, { projectId: repo.projectId, title: a.goal.slice(0, 2000), status: 'inbox' })
-        const runId = propose(c.ctx, issueId, repo.id, a.goal, a.acceptance, git)
+          insertIssue(c.ctx, {
+            projectId: repo.projectId,
+            title: a.title ?? a.goal,
+            body: a.title ? a.goal : undefined,
+            status: 'inbox',
+          })
+        const runId = propose(c.ctx, issueId, repo.id, a.goal, a.acceptance, git, a.title)
         for (const f of files)
           write(c.ctx, 'INSERT INTO run_materials VALUES(?,?,?)', runId, f.id, f.digest)
         act(c.ctx, runId, 'confirm')
@@ -298,7 +299,7 @@ export const executionTools: OpTool[] = [
           ['confirm', 'continue'].includes(a.action) && codexNotice,
           ['confirm', 'continue'].includes(a.action) && describeGit(git ?? snapshot.git),
           '关联事项 · ' + issue.title,
-          r.goal,
+          taskText(r),
           '验收 · ' + r.acceptance,
           files.length ? '资料 · ' + files.map((f) => f.name).join('、') : '',
           r.status,

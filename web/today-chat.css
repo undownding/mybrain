@@ -37,17 +37,33 @@
   min-height: 0;
 }
 .today .hero {
+  --brief-motion: 320ms cubic-bezier(0.22, 0.75, 0.3, 1);
+  --brief-height: clamp(155px, 23dvh, 232px);
   margin: 4px auto 0;
   width: min(calc(100% - 2 * var(--gutter)), 1080px);
   border: 0;
   border-radius: 23px;
-  padding: 0 36% 0 clamp(28px, 4.2vw, 68px);
-  height: clamp(155px, 23dvh, 232px);
+  padding: 0 min(36%, 390px) 0 clamp(28px, 4.2vw, 68px);
+  height: var(--brief-height);
   min-height: 0;
   flex: none;
   background: var(--hero);
+  transition:
+    height var(--brief-motion),
+    padding var(--brief-motion),
+    border-radius var(--brief-motion);
+}
+.today .heroText {
+  min-width: 0;
+  width: 100%;
 }
 .today .hero .eyebrow {
+  overflow: hidden;
+  max-height: 24px;
+  transition:
+    opacity var(--brief-motion),
+    max-height var(--brief-motion),
+    margin var(--brief-motion);
   font-size: 13px;
   font-weight: 550;
   color: var(--hero-sub);
@@ -57,24 +73,90 @@
   font-size: clamp(23px, 2.05vw, 32px);
   font-weight: 650;
   letter-spacing: -0.7px;
+  transition: font-size var(--brief-motion);
 }
 .today .hero p {
   line-height: 1.7;
   color: var(--hero-sub);
   margin: 10px 0 0;
+  transition:
+    font-size var(--brief-motion),
+    margin var(--brief-motion);
 }
 .today .hero .pet {
   height: 99%;
   width: auto;
   aspect-ratio: 1;
-  right: 19%;
+  right: max(19%, var(--brief-height) / 2 + 54px);
   transform: translate(50%, -50%);
+  transition:
+    height var(--brief-motion),
+    right var(--brief-motion),
+    bottom var(--brief-motion),
+    top var(--brief-motion);
 }
 .today .hero .view {
   width: 76%;
 }
-.heroToggle {
-  display: none;
+.today .heroToggle {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--card) 75%, transparent);
+  color: var(--hero-ink);
+  transition:
+    background-color 0.15s,
+    bottom var(--brief-motion);
+}
+.today .heroToggle:hover {
+  background: var(--card);
+}
+.today .heroToggle svg {
+  transition: transform var(--brief-motion);
+}
+.today .hero.heroCollapsed {
+  height: 76px;
+  border-radius: 16px;
+  padding: 0 130px 0 24px;
+}
+.today .heroCollapsed .heroToggle {
+  bottom: 16px;
+}
+.today .heroCollapsed .heroToggle svg {
+  transform: rotate(180deg);
+}
+.today .hero .stars {
+  transition: opacity var(--brief-motion);
+}
+.today .heroCollapsed .stars,
+.today .heroCollapsed .eyebrow {
+  opacity: 0;
+}
+.today .hero.heroCollapsed .eyebrow {
+  max-height: 0;
+  margin: 0;
+}
+.today .hero.heroCollapsed .pet {
+  height: 68px;
+  right: 86px;
+}
+.today .hero.heroCollapsed h1,
+.today .hero.heroCollapsed p {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 17px;
+}
+.today .hero.heroCollapsed p {
+  margin: 2px 0 0;
+  max-width: none;
+  font-size: 13px;
 }
 .today-chat {
   flex: 1;
@@ -558,7 +640,7 @@
     font-size: 12px;
   }
   .todayMain .hero {
-    height: min(38dvh, 360px);
+    --brief-height: min(38dvh, 360px);
     min-height: 0;
     margin: 0 auto;
     border-radius: 20px;
@@ -573,54 +655,19 @@
     bottom: 0;
     right: 50%;
     transform: translateX(50%);
-    height: min(64%, 100vw - 2 * var(--gutter) - 96px);
-    max-height: calc(100% - 102px);
-    width: auto;
-  }
-  .todayMain .heroToggle {
-    position: absolute;
-    right: 4px;
-    bottom: 4px;
-    display: grid;
-    place-items: center;
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--card) 75%, transparent);
-    color: var(--hero-ink);
+    height: min(var(--brief-height) * 0.64, 100vw - 2 * var(--gutter) - 96px, var(--brief-height) - 102px);
   }
   .todayMain .hero.heroCollapsed {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 68px;
-    gap: 6px;
-    height: 76px;
-    padding: 0 52px 0 14px;
-    align-items: center;
+    padding: 16px 130px 0 14px;
     text-align: left;
   }
-  .todayMain .heroCollapsed .eyebrow,
-  .todayMain .heroCollapsed .stars {
-    display: none;
-  }
   .todayMain .hero.heroCollapsed .pet {
-    position: relative;
-    inset: auto;
-    transform: none;
-    width: 100%;
-    height: auto;
-    max-height: none;
+    bottom: 4px;
   }
-  .todayMain .hero.heroCollapsed h1,
-  .todayMain .hero.heroCollapsed p {
-    display: block;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+  .todayMain .hero.heroCollapsed h1 {
     font-size: 15px;
   }
   .todayMain .hero.heroCollapsed p {
-    margin: 2px 0 0;
-    max-width: none;
     font-size: 12px;
   }
   .todayMain .hero .eyebrow {
@@ -646,7 +693,7 @@
     font-size: clamp(20px, 5.65vw, 26px);
   }
   .todayMain .hero p {
-    margin: 5px auto 0;
+    margin: 5px 0 0;
     font-size: 13px;
     max-width: 340px;
     display: -webkit-box;
@@ -706,9 +753,27 @@
     padding-inline: 18px;
   }
 }
+@media (min-height: 656px) and (max-width: 710px) {
+  .todayMain .hero :is(h1, p) {
+    position: relative;
+    width: fit-content;
+    left: 50%;
+    transform: translateX(-50%);
+    transition:
+      font-size var(--brief-motion),
+      margin var(--brief-motion),
+      left var(--brief-motion),
+      transform var(--brief-motion);
+  }
+  .todayMain .hero.heroCollapsed :is(h1, p) {
+    max-width: 100%;
+    left: 0;
+    transform: none;
+  }
+}
 @media (max-height: 655px) and (max-width: 710px) {
   .todayMain .hero {
-    height: 29dvh;
+    --brief-height: 29dvh;
     padding: 0 39% 0 15px;
     justify-content: center;
     text-align: left;
@@ -718,10 +783,15 @@
     right: 19.5%;
     top: calc(50% - 24px);
     bottom: auto;
-    height: auto;
-    width: min(39%, 29dvh - 48px);
+    height: min((100vw - 2 * var(--gutter)) * 0.39, 29dvh - 48px);
     transform: translate(50%, -50%);
-    max-height: none;
+  }
+  .todayMain .hero.heroCollapsed .pet {
+    top: 50%;
+    bottom: auto;
+  }
+  .todayMain .hero.heroCollapsed {
+    padding-top: 0;
   }
   .todayMain .hero .eyebrow {
     justify-content: flex-start;
@@ -743,6 +813,9 @@
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  .today .hero {
+    --brief-motion: 0s;
+  }
   .chatSteps.active summary > span {
     animation: none;
     color: var(--blue);
@@ -767,4 +840,51 @@
   .today-chat-log .chatMarkdown li + li {
     margin-top: 0.2em;
   }
+}
+
+.chatFold {
+  position: relative;
+}
+.foldPreview[data-open='false'] {
+  max-height: min(14.4em, 36dvh);
+  overflow: hidden;
+}
+.foldPreview > div {
+  display: flow-root;
+}
+.foldPreview[inert] {
+  mask-image: linear-gradient(black calc(100% - 68px), transparent calc(100% - 30px));
+  min-width: 7em;
+}
+.foldToggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 550;
+}
+.foldToggle[aria-expanded='false'] {
+  position: absolute;
+  inset: 0;
+  align-items: flex-end;
+  padding-bottom: 5px;
+}
+.foldToggle svg {
+  margin-bottom: 4px;
+}
+.foldToggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+  margin-bottom: 0;
+}
+.foldToggle span {
+  padding-left: 4px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.foldToggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

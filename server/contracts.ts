@@ -123,6 +123,7 @@ export type Run = {
   issueId: string
   projectId: string
   repoId: string
+  title: string
   goal: string
   acceptance: string
   status:

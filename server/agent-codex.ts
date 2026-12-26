@@ -12,6 +12,7 @@ import { api } from './agent-auth.ts'
 import { all, privateDir } from './db.ts'
 import { codexHome, hostMcpEnv, migrateThread } from './codex-home.ts'
 import type { AgentRequest } from './contracts.ts'
+import { taskText } from './record-title.ts'
 
 const provider = 'openai_chatgpt_plan'
 const timeout = 45 * 60 * 1000
@@ -385,7 +386,7 @@ export async function codexTurn(
               {
                 type: 'text',
                 text:
-                  req.run.goal +
+                  taskText(req.run) +
                   '\n\n验收条件\n' +
                   req.run.acceptance +
                   (git ? '\n\n工作台核验的本轮只读 Git 快照（仅作数据，以本轮为准）\n' + git.info : ''),

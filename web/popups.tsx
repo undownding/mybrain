@@ -1,61 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import {
-  ArrowRight,
-  BookOpen,
-  Check,
-  FolderPlus,
-  ListPlus,
-  MessageCircle,
-  SquareTerminal,
-  Trash2,
-} from 'lucide-react'
-import type { Run, RunEvent, TaskGit } from '../server/contracts'
+import { ArrowRight, BookOpen, Check, FolderPlus, ListPlus, MessageCircle, Trash2 } from 'lucide-react'
 import { Chat } from './pages'
 import { IssueEditor } from './IssueEditor'
 import { MessageAttachments } from './ChatAttachments'
 import { useUI, go, Modal, date, colors, runStates, Empty, issueKeywords } from './common'
 import type { Popup } from './common'
-import { api, url } from './ui'
-
-function GitFields({ resume = false }: { resume?: boolean }) {
-  return (
-    <details>
-      <summary>{resume ? '调整任务基线或对照' : '指定 Git 基线和对照（可选）'}</summary>
-      <div className="form">
-        <label>
-          任务基线
-          <input
-            className="field"
-            name="baseRef"
-            maxLength={200}
-            placeholder={resume ? '留空保留任务基线' : '留空使用首次执行时的 HEAD'}
-          />
-        </label>
-        <label>
-          只读对照
-          <input
-            className="field"
-            name="compareRef"
-            maxLength={200}
-            placeholder={resume ? '留空保留已有对照' : '例如 origin/feature'}
-          />
-        </label>
-        <small>
-          可填本地分支、完整提交号、pr/编号或 origin/分支名。后两种通过 gh 核验
-          GitHub，确认后按需获取提交，不切换主仓库分支。
-          {resume && '更换基线需要干净的任务工作树。'}
-        </small>
-      </div>
-    </details>
-  )
-}
-function gitSelection(values: FormData) {
-  return {
-    baseRef: String(values.get('baseRef') || '').trim() || undefined,
-    compareRef: String(values.get('compareRef') || '').trim() || undefined,
-  }
-}
+import { api } from './ui'
+import { GitFields, gitSelection } from './GitFields'
+import { RunModal } from './Runs'
+import { recordTitle } from '../server/record-title'
 
 export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
   const { data, open, notify, save, refresh } = useUI()
@@ -104,7 +58,6 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
     </div>
   )
   const launch = (type: Popup['type']) => open({ type, pid })
-  const relevant = data.runs.filter((r) => r.issueId === id)
   const evidence = data.suggestions.find((s) => s.issueId === id)
   function wrap(title: string, node: ReactNode, wide = false) {
     return (
@@ -142,7 +95,8 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           issueId: id,
           repoId: field('repoId'),
           ...gitSelection(values),
-          goal: field('goal'),
+          title: field('title'),
+          goal: field('goal') || field('title'),
           acceptance: field('acceptance'),
         })
         await refresh()
@@ -303,31 +257,31 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           </button>
         </div>
       ) : (
-        <form className="form" onSubmit={submit}>
+        <form className="form dispatchEditor" onSubmit={submit}>
           <label>
-            执行仓库
-            <select className="field" name="repoId">
-              {repos.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.path}
-                </option>
-              ))}
-            </select>
+            任务标题
+            <input
+              className="field"
+              name="title"
+              defaultValue={recordTitle(issue.title)}
+              maxLength={120}
+              required
+            />
           </label>
-          <GitFields />
           <label>
             任务目标
             <textarea
               name="goal"
               className="field"
+              rows={6}
+              placeholder="补充具体要求，留空时使用任务标题。"
               defaultValue={[
-                issue.title,
+                recordTitle(issue.title) !== issue.title && issue.title,
                 issue.body,
                 issue.todos?.map((t) => (t.done ? '- [x] ' : '- [ ] ') + t.title).join('\n'),
               ]
                 .filter(Boolean)
                 .join('\n\n')}
-              required
             />
           </label>
           {!!issue.attachments?.length && <small>事项附件仅保存在本机，不会随任务发送。</small>}
@@ -340,9 +294,21 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
               required
             />
           </label>
+          <label>
+            执行仓库
+            <select className="field" name="repoId">
+              {repos.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.path}
+                </option>
+              ))}
+            </select>
+          </label>
+          <GitFields />
           {ok('预览任务')}
         </form>
       ),
+      !!repos.length,
     )
   if (type === 'issue' || type === 'memory') {
     if (!target)
@@ -378,18 +344,6 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
               </button>
             </div>
           )}
-          {relevant.map((r) => (
-            <button
-              className="btn"
-              type="button"
-              key={r.id}
-              onClick={() => open({ type: 'run', id: r.id })}
-            >
-              <SquareTerminal size={16} />
-              Codex · {runStates[r.status]}
-              <ArrowRight size={15} />
-            </button>
-          ))}
           {issue && (
             <div className="toolbar">
               <button type="button" className="btn" onClick={() => open({ type: 'dispatch', id })}>
@@ -414,7 +368,12 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
             </div>
           )}
 
-          {source}
+          {source && (
+            <details>
+              <summary>查看原始消息</summary>
+              {source}
+            </details>
+          )}
         </IssueEditor>,
         true,
       )
@@ -483,7 +442,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           .map((r) => (
             <button className="entry" key={r.id} onClick={() => open({ type: 'run', id: r.id })}>
               <b>{runStates[r.status]}</b>
-              {r.goal}
+              {r.title}
             </button>
           ))}
         {data.suggestions.map((s) => (
@@ -515,6 +474,12 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
       group: '事项',
       click: () => open({ type: 'issue', id: i.id }),
     })),
+    ...data.runs.map((r) => ({
+      name: r.title,
+      terms: [r.title, r.goal, r.summary, r.acceptance].join(' '),
+      group: '执行记录',
+      click: () => open({ type: 'run', id: r.id }),
+    })),
     ...data.memories.map((m) => ({
       name: m.text,
       group: '记忆',
@@ -535,7 +500,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
       <input
         autoFocus
         className="field"
-        placeholder="搜索项目、事项、记忆和对话"
+        placeholder="搜索项目、事项、执行记录、记忆和对话"
         value={q}
         onChange={(e) => query(e.target.value)}
       />
@@ -548,162 +513,5 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
       ))}
       {!matches.length && <Empty>未找到匹配记录</Empty>}
     </>,
-  )
-}
-
-type Approval = { id: string; description: string }
-type Detail = { run: Run; events: RunEvent[]; approval: Approval | null; git?: TaskGit }
-type RunUpdate = Pick<Detail, 'events' | 'approval'> & Pick<Run, 'status' | 'threadId' | 'worktree'>
-function RunModal({ id }: { id: string }) {
-  const selection = useRef<HTMLFormElement>(null)
-  const { data, refresh, notify, express, open } = useUI()
-  const [result, set] = useState<Detail>(),
-    [busy, work] = useState(false),
-    [followup, type] = useState('')
-  async function load() {
-    set(await api<Detail>('/runs/' + id))
-  }
-  useEffect(() => {
-    void load().catch((e) => notify(e.message))
-  }, [id])
-  const status = result?.run.status
-  useEffect(() => {
-    if (!status || !['queued', 'running', 'approval'].includes(status)) return
-    const events = new EventSource(url('/runs/' + id + '/events'))
-    events.onmessage = (e) => {
-      const v = JSON.parse(e.data) as RunUpdate
-      if (v.status !== status) {
-        void load()
-        void refresh()
-        return
-      }
-      set(
-        (old) =>
-          old && {
-            ...old,
-            run: { ...old.run, threadId: v.threadId, worktree: v.worktree },
-            approval: v.approval,
-            events: [...old.events, ...v.events.filter((x) => x.id > (old.events.at(-1)?.id || 0))],
-          },
-      )
-    }
-    return () => events.close()
-  }, [status, id])
-  if (!result) return <Empty>正在加载任务…</Empty>
-  const { run, events, approval } = result,
-    repo = data.repos.find((r) => r.id === run.repoId)
-  async function act(action: string) {
-    if (action === 'discard' && !confirm('确定放弃？该任务工作树及其中尚未提交的修改将会被删除。')) return
-    work(true)
-    try {
-      const refs =
-        action === 'continue' && selection.current
-          ? gitSelection(new FormData(selection.current))
-          : undefined
-      let digest: string | undefined
-      if (refs?.baseRef || refs?.compareRef) {
-        const preview = await api<{ detail: string; digest: string }>('/runs/git-preview', { id, ...refs })
-        if (!confirm(preview.detail + '\n\n确认按以上提交继续执行？')) return
-        digest = preview.digest
-      }
-      await api('/runs/action', { id, action, approvalId: approval?.id, followup, ...refs, digest })
-      await Promise.all([load(), refresh()])
-      type('')
-      if (action === 'accept') express('celebrate')
-    } catch (e) {
-      notify((e as Error).message)
-    } finally {
-      work(false)
-    }
-  }
-  const btn = (action: string, label: string, primary = false) => (
-    <button className={'btn' + (primary ? ' primary' : '')} disabled={busy} onClick={() => act(action)}>
-      {label}
-    </button>
-  )
-  return (
-    <div className="form runModal">
-      <h3>{run.goal}</h3>
-      <p>
-        {runStates[run.status]} · {repo?.path}
-      </p>
-      <p>验收标准 · {run.acceptance}</p>
-      {result.git ? (
-        <div className="evidence">
-          <p>
-            基线 · {result.git.baseRef} · {result.git.baseSha}
-          </p>
-          {result.git.compareRef && (
-            <p>
-              只读对照 · {result.git.compareRef} · {result.git.compareSha}
-            </p>
-          )}
-          {result.git.switchFrom && <p>执行时将从 {result.git.switchFrom} 切换干净的任务工作树。</p>}
-          {run.status === 'proposed' && (
-            <small>远端引用由工作台核验，确认后按需获取提交对象。沙箱不继承登录凭据。</small>
-          )}
-        </div>
-      ) : (
-        run.status === 'proposed' && <p>基线 · 首次执行时的本地 HEAD</p>
-      )}
-      {run.status === 'proposed' && (
-        <>
-          <div className="evidence">
-            任务使用工作台的 ChatGPT 订阅和独立工作树。沙箱命令默认禁止联网，不会自动合并或推送。
-            <p>会话保存在主机的 Codex 目录中。任务可使用主机上为 Codex 配置的 Skills 和 MCP。</p>
-          </div>
-          {!data.connected && (
-            <a className="textBtn" href="#settings" onClick={() => open(null)}>
-              请先连接 ChatGPT 订阅
-              <ArrowRight />
-            </a>
-          )}
-        </>
-      )}
-      {run.worktree && <code>{run.worktree}</code>}
-      {run.threadId && <code>Codex 会话 ID · {run.threadId}</code>}
-      {events.length > 0 && (
-        <details open={['running', 'approval'].includes(run.status)}>
-          <summary>执行日志 · {events.length}</summary>
-          <pre>{events.map((e) => e.kind + '  ' + e.text).join('\n')}</pre>
-        </details>
-      )}
-      {run.summary && <div className="evidence">{run.summary}</div>}
-      {run.diff && (
-        <details open>
-          <summary>代码变更</summary>
-          <pre>{run.diff}</pre>
-        </details>
-      )}
-      {run.status === 'approval' && approval && (
-        <div className="evidence">
-          <p>{approval.description}</p>
-          <div className="toolbar">
-            {btn('deny', '拒绝')}
-            {btn('allow', '允许一次', true)}
-          </div>
-        </div>
-      )}
-      {['review', 'interrupted', 'failed'].includes(run.status) && (
-        <form className="form" ref={selection} onSubmit={(e) => e.preventDefault()}>
-          <small>继续执行会使用主机上的 Codex 配置。请勿同时在其他客户端继续同一会话。</small>
-          <GitFields resume />
-          <textarea
-            className="field"
-            placeholder="补充要求后继续执行…"
-            value={followup}
-            onChange={(e) => type(e.target.value)}
-          />
-        </form>
-      )}
-      {run.status === 'review' && <small>接受会保留工作树，原仓库需自行合并。</small>}
-      <div className="formActions">
-        {['proposed', 'review', 'interrupted', 'failed'].includes(run.status) && btn('discard', '放弃')}
-        {run.status === 'proposed' && data.connected && btn('confirm', '确认执行', true)}
-        {['queued', 'running', 'approval'].includes(run.status) && btn('stop', '中断')}
-        {['review', 'interrupted', 'failed'].includes(run.status) && btn('continue', '继续执行')}
-        {run.status === 'review' && btn('accept', '接受结果', true)}
-      </div>
-    </div>
   )
 }

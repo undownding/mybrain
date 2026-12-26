@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Check, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock, LoaderCircle } from 'lucide-react'
 import type { ChatOperation } from '../server/contracts'
 import { useUI } from './common'
+import { ChatFold } from './ChatFold'
 import { api } from './ui'
 import './chat-operations.css'
 
@@ -84,20 +85,8 @@ function Operation({
     }
   }
 
-  return (
-    <article
-      className="chatOperation"
-      aria-label={title}
-      data-state={state}
-      aria-busy={!!decision || state === 'running'}
-    >
-      <div className="operationHead">
-        <b>{title}</b>
-        <span role="status">
-          <Icon className={state === 'running' ? 'stepSpin' : undefined} size={14} />
-          {label}
-        </span>
-      </div>
+  const body = (
+    <>
       {detail && detail !== title && <p>{detail}</p>}
       {result && result !== detail && <p className="operationResult">{result}</p>}
       {pending && (
@@ -127,6 +116,23 @@ function Operation({
           </div>
         </>
       )}
+    </>
+  )
+  return (
+    <article
+      className="chatOperation"
+      aria-label={title}
+      data-state={state}
+      aria-busy={!!decision || state === 'running'}
+    >
+      <div className="operationHead">
+        <b>{title}</b>
+        <span role="status">
+          <Icon className={state === 'running' ? 'stepSpin' : undefined} size={14} />
+          {label}
+        </span>
+      </div>
+      {scope === 'today' ? <ChatFold label={pending ? '核对详情' : '详情'}>{body}</ChatFold> : body}
     </article>
   )
 }

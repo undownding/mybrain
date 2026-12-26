@@ -1,7 +1,7 @@
 import type { Space, Project, Issue, Message, Settings } from './contracts.ts'
 import { all, one, secret, settings, tx, write } from './db.ts'
 import { collectPulls, DAY, ghStatus, WEEK, type Fetcher, type Snapshot } from './evidence-github.ts'
-import { explicitURLs, findMatch, type Link } from './evidence-match.ts'
+import { evidenceText, explicitURLs, findMatch, type Link } from './evidence-match.ts'
 import { dream, prepareDream, stableId, type DreamModel } from './evidence-memory.ts'
 import { discoverNightly } from './discovery.ts'
 import { importCodexProgress } from './codex-sessions.ts'
@@ -48,7 +48,8 @@ function repositoryNames(ctx: Space, pid: string) {
 function linkedTo(ctx: Space, slug: string, projectId?: string) {
   const issues = all<Issue>(
     ctx,
-    `SELECT DISTINCT i.* FROM issues i JOIN repos r ON r.projectId=i.projectId
+    `SELECT DISTINCT i.*,b.body FROM issues i JOIN repos r ON r.projectId=i.projectId
+    LEFT JOIN issue_bodies b ON b.issueId=i.id
     WHERE i.status<>'done' AND r.slug=? AND (? IS NULL OR i.projectId=?)`,
     slug,
     projectId ?? null,
@@ -62,7 +63,7 @@ function linkedTo(ctx: Space, slug: string, projectId?: string) {
       .map((u) => Number(u.slice(prefix.length)))
       .filter((n) => Number.isSafeInteger(n) && n > 0),
   )
-  return { explicit, paths: issues.some((i) => /[\w.-]+\/[\w./-]+\.\w+(?:\s|$)/.test(i.title)) }
+  return { explicit, paths: issues.some((i) => /[\w.-]+\/[\w./-]+\.\w+(?:\s|$)/.test(evidenceText(i))) }
 }
 
 async function refresh(ctx: Space, now: number, hooks: Hooks, projectId?: string) {
@@ -270,7 +271,11 @@ function reconcile(ctx: Space, now: number, nextDay = false, projectId?: string)
       projectId ?? null,
     )) {
       const data = projectEvidence(ctx, id, now)
-      for (const issue of all<Issue>(ctx, 'SELECT * FROM issues WHERE projectId=?', id)) {
+      for (const issue of all<Issue>(
+        ctx,
+        'SELECT i.*,b.body FROM issues i LEFT JOIN issue_bodies b ON b.issueId=i.id WHERE i.projectId=?',
+        id,
+      )) {
         const item = suggestion(ctx, issue, data, now, local, nextDay)
         const key = item
           ? stableId(

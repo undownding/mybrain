@@ -1,7 +1,8 @@
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Project, Space } from './contracts.ts'
-import { all, one, openSpace, rootDir, tx, write } from './db.ts'
+import { all, backfillRunTitles, one, openSpace, rootDir, tx, write } from './db.ts'
+import { issueParts, saveIssueText } from './issue-details.ts'
 import { prepareDream } from './evidence-memory.ts'
 import { initializeImages } from './ext-images.ts'
 import { initializePush } from './evidence-push.ts'
@@ -16,15 +17,19 @@ export function openWorkbench(root = rootDir) {
   const done = () => one(ctx, "SELECT 1 FROM workbench_migrations WHERE name='unify'")
   try {
     db.exec('CREATE TABLE IF NOT EXISTS workbench_migrations(name TEXT PRIMARY KEY)')
-    if (done()) return ctx
-    const hasLegacy = existsSync(legacy)
+    const hasLegacy = !done() && existsSync(legacy)
     if (hasLegacy) db.prepare('ATTACH DATABASE ? AS legacy').run(legacy)
     try {
       tx(ctx, () => {
-        if (done()) return
-        db.exec("UPDATE projects SET groupName='工作' WHERE trim(groupName)=''")
-        if (hasLegacy) importPersonal(ctx, root)
-        db.exec("INSERT INTO workbench_migrations VALUES('unify')")
+        if (!done()) {
+          db.exec("UPDATE projects SET groupName='工作' WHERE trim(groupName)=''")
+          if (hasLegacy) importPersonal(ctx, root)
+          db.exec("INSERT INTO workbench_migrations VALUES('unify')")
+        }
+        if (!one(ctx, "SELECT 1 FROM workbench_migrations WHERE name='issue-titles'")) {
+          backfillIssueTitles(ctx)
+          db.exec("INSERT INTO workbench_migrations VALUES('issue-titles')")
+        }
       })
     } finally {
       if (hasLegacy) db.exec('DETACH DATABASE legacy')
@@ -33,6 +38,35 @@ export function openWorkbench(root = rootDir) {
   } catch (err) {
     db.close()
     throw err
+  }
+}
+
+function backfillIssueTitles(ctx: Space) {
+  const rows = all<{ id: string; title: string; sourceId: string | null }>(
+    ctx,
+    `SELECT i.id,i.title,i.sourceId FROM issues i LEFT JOIN issue_bodies b ON b.issueId=i.id
+     WHERE coalesce(b.body,'')=''`,
+  )
+  for (const { id, title, sourceId } of rows) {
+    let input = title
+    // Previous versions stored just the first 2,000 UTF-16 units of a memo
+    // or generated task. Only recover the remainder on an exact source match.
+    if (title.length === 2000) {
+      const original = sourceId
+        ? one<{ text: string }>(ctx, 'SELECT text FROM memories WHERE sourceId=?', sourceId)?.text
+        : one<{ goal: string }>(
+            ctx,
+            'SELECT goal FROM runs WHERE issueId=? ORDER BY createdAt,rowid LIMIT 1',
+            id,
+          )?.goal.split('\n补充要求：', 1)[0]
+      if (original && original.length <= 10000 && original.slice(0, 2000).toWellFormed() === title)
+        input = original
+    }
+    const parts = issueParts(input)
+    if (!parts.body || !parts.title) continue
+    write(ctx, 'UPDATE issues SET title=? WHERE id=?', parts.title, id)
+    saveIssueText(ctx, id, parts)
+    write(ctx, 'UPDATE suggestions SET title=? WHERE issueId=? AND title=?', parts.title, id, title)
   }
 }
 
@@ -84,8 +118,16 @@ function importPersonal(ctx: Space, root: string) {
     'assets',
     'imageRequests',
   ]) {
-    if (has(table)) db.exec('INSERT INTO main.' + table + ' SELECT * FROM legacy.' + table)
+    if (!has(table)) continue
+    if (
+      table === 'runs' &&
+      !one(ctx, "SELECT 1 FROM pragma_table_info('runs','legacy') WHERE name='title'")
+    )
+      db.exec(`INSERT INTO main.runs(id,issueId,projectId,repoId,goal,acceptance,status,threadId,worktree,diff,summary,createdAt,updatedAt)
+        SELECT * FROM legacy.runs`)
+    else db.exec('INSERT INTO main.' + table + ' SELECT * FROM legacy.' + table)
   }
+  backfillRunTitles(ctx)
   db.exec(`UPDATE runs SET status='interrupted' WHERE status IN ('running','queued','approval') AND id IN (SELECT id FROM legacy.runs);
     INSERT INTO events(runId,kind,text,createdAt) SELECT runId,kind,text,createdAt FROM legacy.events ORDER BY id`)
   for (const table of ['pulls', 'forgotten', 'push_devices', 'push_items']) {

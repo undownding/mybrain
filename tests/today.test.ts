@@ -68,7 +68,7 @@ it('starts without a project, persists one ordered stream per space and resumes 
     { mood: 'happy' },
     { delta: '好' },
     { delta: '的' },
-    { done: true, mood: 'happy' },
+    { done: true, mood: 'happy', userId: 1, replyId: 2 },
   ])
   await say('家里的事', 'personal')
   expect(vi.mocked(chat).mock.calls[1][3]).toEqual([{ role: 'user', text: '家里的事' }])
@@ -193,8 +193,9 @@ it('exposes only bounded workspace project and issue metadata and has a useful l
   await say('今日安排', 'personal')
   expect(vi.mocked(chat).mock.calls[1][2]).not.toContain('本地项目')
   vi.mocked(connected).mockReturnValue(false)
-  await say('给我看看进展')
+  const events = await say('给我看看进展')
   const response = (await read()).messages.at(-1)!.text
+  expect(events.filter((e) => e.delta).map((e) => e.delta)).toEqual([response])
   expect(response).toContain('优先验收')
   expect(response).toContain('本地模式')
   expect(vi.mocked(chat)).toHaveBeenCalledTimes(2)

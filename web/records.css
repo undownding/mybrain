@@ -24,7 +24,81 @@
 }
 
 .issueGroup.panel {
-  padding: 0 clamp(14px, 2vw, 24px);
+  overflow: clip;
+}
+.issueSection + .issueSection {
+  border-top: 1px solid var(--line);
+}
+.issueSection .issueRows {
+  padding-inline: clamp(14px, 2vw, 24px);
+}
+.issueRows {
+  container-type: inline-size;
+}
+.issueRows .issueRow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px 14px;
+}
+.issueContent {
+  min-width: 0;
+}
+.issueRow .issueActions {
+  align-self: center;
+  margin-left: 8px;
+}
+.issueActions,
+.pullLink {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pullLink {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  font-size: 13px;
+  gap: 5px;
+  color: var(--blue);
+  font-weight: 550;
+  border-radius: 8px;
+  min-height: 34px;
+  padding-inline: 9px;
+  background: var(--wash);
+}
+.pullLink:hover {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+.issueActions .btn {
+  padding: 0 10px;
+  min-height: 34px;
+  gap: 3px;
+  margin: 0;
+  width: auto;
+  display: inline-flex;
+}
+.issueGroup .reviewGroup h2 svg {
+  color: var(--amber);
+}
+.compactIssues .issueExcerpt,
+.doneGroup .issueExcerpt {
+  display: none;
+}
+@container (width < 630px) {
+  .issueRows .issueRow {
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 10px;
+  }
+  .issueRow .issueActions {
+    grid-column: 2;
+    margin: 0;
+  }
+  .issueActions .btn,
+  .issueActions .pullLink {
+    min-height: 36px;
+  }
 }
 .issueGroup h2,
 .memoryGroup h2 {
@@ -33,7 +107,8 @@
   color: var(--secondary);
 }
 .issueGroup h2 {
-  padding: 16px 0 13px;
+  background: color-mix(in srgb, var(--soft) 48%, var(--card));
+  padding: 12px clamp(14px, 2vw, 24px);
   border-bottom: 1px solid var(--line);
 }
 .issueGroup h2 svg,
@@ -75,11 +150,29 @@
 .itemInfo .meta span {
   min-width: 0;
 }
+.issueRow .issueExcerpt,
+.issueRow .clue {
+  -webkit-line-clamp: 1;
+}
+.issueRow .meta .state {
+  padding: 2px 7px;
+  gap: 4px;
+}
 .issueRow .clue {
   text-align: left;
 }
 .issueRow .tick.done {
+  color: var(--green);
+  background: none;
   border-color: transparent;
+}
+.issueRow .tick.linkedTask {
+  color: var(--blue);
+  border: 0;
+}
+.reviewGroup .meta .state,
+.doneGroup .meta .state {
+  display: none;
 }
 .issueRow .tick {
   position: relative;
@@ -169,7 +262,7 @@
   text-decoration: line-through;
 }
 .issuePage .board {
-  grid-template-columns: repeat(6, minmax(219px, 1fr));
+  grid-template-columns: repeat(6, minmax(254px, 1fr));
   scroll-snap-type: x proximity;
 }
 .issuePage .board > section {
@@ -209,6 +302,11 @@
 .memoryGroup .memory:hover {
   border-color: var(--focus);
 }
+.board .issueActions {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 10px;
+}
 .board article .itemInfo {
   padding: 0;
   margin: 0;
@@ -236,9 +334,128 @@
 .memoryEditor textarea.field {
   min-height: 178px;
 }
+dialog.wide:has(.issueEditor) {
+  width: 1050px;
+}
+dialog.wide:has(.dispatchEditor) {
+  width: 920px;
+}
+dialog.wide:has(.issueEditor, .dispatchEditor) {
+  max-height: calc(100dvh - 40px);
+}
+dialog.wide:has(.issueEditor, .dispatchEditor) > section > .heading {
+  position: sticky;
+  top: 0;
+  margin: -10px 0 10px;
+  padding: 10px 0;
+  background: var(--card);
+  z-index: 1;
+}
+.issueTextFields,
+.issueSide,
+.issueHistory {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.issueSide {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.issueSide summary,
+.dispatchEditor summary {
+  font-weight: 550;
+  font-size: 13px;
+  color: var(--secondary);
+  padding-block: 6px;
+}
 .issueEditor .issueFields {
   display: grid;
-  grid-template-columns: 1fr minmax(112px, 0.75fr) minmax(224px, 1.2fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.issueFields label:last-child {
+  grid-column: 1 / -1;
+}
+.linkedPull {
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.linkedPull small {
+  display: block;
+  margin: 7px 0 2px;
+}
+.relatedRuns {
+  max-height: max(230px, 32dvh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.relatedRuns h3,
+.relatedRuns button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.relatedRuns h3 {
+  margin-bottom: 8px;
+}
+.relatedRuns button {
+  text-align: left;
+  width: 100%;
+  padding: 10px;
+  background: var(--soft);
+  border-radius: 9px;
+}
+.relatedRuns button + button {
+  margin-top: 6px;
+}
+.relatedRuns button:hover {
+  color: var(--blue);
+  background: var(--hover);
+}
+.relatedRuns button.currentRun {
+  background: var(--wash);
+  color: var(--blue);
+}
+.currentRun small {
+  color: inherit;
+}
+.relatedRuns strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.relatedRuns small {
+  display: block;
+  margin-top: 2px;
+}
+@media (min-width: 840px) {
+  dialog.wide:has(.issueEditor, .dispatchEditor) {
+    max-width: calc(100vw - 72px);
+  }
+  .form.issueEditor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 33%);
+    column-gap: 26px;
+  }
+  .issueEditor .formActions {
+    grid-column: 1 / -1;
+  }
+  .issueSide {
+    border-top: 0;
+    border-left: 1px solid var(--line);
+    padding: 0 0 0 22px;
+  }
+  .issueTextFields textarea.field.issueBody,
+  .dispatchEditor textarea[name='goal'] {
+    min-height: clamp(180px, 27dvh, 310px);
+    line-height: 1.75;
+  }
 }
 .issueEditor .issueFields label {
   min-width: 0;
@@ -338,6 +555,7 @@
   padding: 7px;
 }
 .issueEditor .formActions,
+.dispatchEditor .formActions,
 .memoryEditor .formActions {
   position: sticky;
   bottom: 0;
@@ -443,11 +661,7 @@ dialog:has(.issueEditor, .memoryEditor) .toast {
 }
 @media (max-width: 620px) {
   .issueEditor .issueFields {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 10px;
-  }
-  .issueFields label:last-child {
-    grid-column: 1/-1;
   }
   .issueEditor .field,
   .newTodo input,

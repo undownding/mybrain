@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DiscoveryButton } from './Discovery'
 import type { Activity } from '../server/chat-activity'
 import { ActivitySteps, MarkdownReply } from './ChatReply'
+import { ChatFold } from './ChatFold'
+import { chatStream } from './chat-stream'
 import { ChatOperations } from './ChatOperations'
 import {
   encodeAttachments,
@@ -31,6 +33,8 @@ type StreamEvent = {
   delta?: string
   mood?: string
   done?: boolean
+  userId?: number
+  replyId?: number
   memo?: TodayMessage['memo']
   error?: string
 }
@@ -113,29 +117,116 @@ function ProjectChoice({
   )
 }
 
-export function TodayChat() {
+type TimelineMessage = Pick<TodayMessage, 'id' | 'role' | 'text'> & Partial<TodayMessage>
+
+const TodayBubble = memo(function TodayBubble({
+  m,
+  previous,
+  files,
+  syncHistory,
+}: {
+  m: TimelineMessage
+  previous?: TodayMessage
+  files?: File[]
+  syncHistory: () => void
+}) {
+  const { data, open } = useUI()
+  const memo = m.memo
+  const source = m.memoDraft ?? (previous?.role === 'user' ? previous : undefined)
+  if (m.role === 'system') return <div className="today-chat-boundary">{m.text}</div>
+  return (
+    <div
+      className={'bubble ' + m.role}
+      title={
+        m.createdAt
+          ? new Date(m.createdAt).toLocaleString('zh-CN', { timeZone: data.settings.timezone })
+          : undefined
+      }
+    >
+      {m.role === 'assistant' ? (
+        <>
+          <ActivitySteps items={m.activities || []} live={m.id < 0 && !m.text} />
+          {m.text && (
+            <ChatFold streaming={m.id < 0}>
+              <MarkdownReply text={m.text} />
+            </ChatFold>
+          )}
+          <ChatOperations operations={m.operations} scope="today" onRefresh={syncHistory} />
+        </>
+      ) : (
+        <>
+          {files ? <LocalAttachments files={files} /> : <MessageAttachments files={m.attachments} />}
+          {m.text && <ChatFold>{m.text}</ChatFold>}
+        </>
+      )}
+      {m.role === 'assistant' && memo && data.memories.some((entry) => entry.id === memo.memoryId) && (
+        <button
+          className="chatAction max-w-full"
+          onClick={() => open({ type: 'memory', id: memo.memoryId })}
+        >
+          <NotebookPen size={14} />
+          <span className="truncate">查看 {memo.projectName} 备忘</span>
+          <ChevronRight size={14} />
+        </button>
+      )}
+      {m.role === 'assistant' && !memo && m.action && source && (
+        <ProjectChoice
+          action={m.action}
+          text={source.text}
+          attachments={source.attachments}
+          memoDraft={m.memoDraft ? { id: m.id, onSaved: syncHistory } : undefined}
+        />
+      )}
+      {m.role === 'assistant' && m.config && !m.operations?.length && (
+        <a className="chatAction" href="#settings">
+          核对变更
+          <ChevronRight size={14} />
+        </a>
+      )}
+    </div>
+  )
+})
+
+export function TodayChat({ onSent }: { onSent: () => void }) {
   const { data, express, open, refresh, notify } = useUI()
   const endpoint = url('/chat')
   const [history, update] = useState<History>()
   const [draft, type] = useState('')
   const [activities, track] = useState<Activity[]>([])
   const [scrolled, scroll] = useState(false)
-  const [pending, setPending] = useState<{ text: string; files: File[] } | null>(null)
+  const [pending, setPending] = useState<{
+    key: string
+    reset: boolean
+    text: string
+    files: File[]
+  } | null>(null)
+  // Reuse the same bubbles when the persisted pair arrives. A reader may
+  // already have expanded a long reply or opened the live activity steps.
+  const [localKeys, setLocalKeys] = useState<Record<number, string>>({})
   const attachments = useChatAttachments(!!pending, data.connected, draft)
   const [reply, stream] = useState('')
   const [error, report] = useState('')
   const [credential, setCredential] = useState(false)
   const [loadingOlder, paging] = useState(false)
   const log = useRef<HTMLDivElement>(null)
+  const turns = useRef<HTMLDivElement>(null)
   const read = useRef<AbortController | null>(null)
   const turn = useRef<AbortController | null>(null)
   const anchor = useRef<number | null>(null)
   const follow = useRef(true)
   const messages = history?.messages ?? []
+  const timeline: TimelineMessage[] =
+    pending && !pending.reset
+      ? [
+          ...messages,
+          { id: -1, role: 'user', text: pending.text },
+          { id: -2, role: 'assistant', text: reply, activities },
+        ]
+      : messages
 
   // Only one fetch updates the timeline at a time. Prepending
   // history preserves the current viewport instead of jumping to the bottom.
-  async function load(before?: number) {
+  async function load(before?: number, finished?: AbortSignal) {
     read.current?.abort()
     const controller = (read.current = new AbortController())
     paging(!!before)
@@ -163,6 +254,11 @@ export function TodayChat() {
       if (!controller.signal.aborted) {
         read.current = null
         paging(false)
+        if (finished && !finished.aborted) {
+          turn.current = null
+          setPending(null)
+          stream('')
+        }
       }
     }
   }
@@ -183,6 +279,25 @@ export function TodayChat() {
       read.current?.abort()
     }
   }, [endpoint])
+  function trackPosition() {
+    const el = log.current
+    if (!el) return
+    el.classList.toggle('hasPrevious', el.scrollTop > 12)
+    follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 36
+    scroll(!follow.current)
+  }
+  useLayoutEffect(() => {
+    const el = log.current!
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight
+      else trackPosition()
+    })
+    // The animated banner and composer resize the viewport independently
+    // of the stream, and opening an operation changes the content height.
+    observer.observe(el)
+    observer.observe(turns.current!)
+    return () => observer.disconnect()
+  }, [])
   useLayoutEffect(() => {
     const el = log.current
     if (!el) return
@@ -190,7 +305,7 @@ export function TodayChat() {
       el.scrollTop = el.scrollHeight - anchor.current
       anchor.current = null
     } else if (follow.current) el.scrollTop = el.scrollHeight
-  }, [history, pending, reply, activities, attachments.files, data.memories.length])
+  }, [history, pending])
 
   async function submit(resetButton = false) {
     const text = resetButton ? '/reset' : draft.trim()
@@ -207,10 +322,11 @@ export function TodayChat() {
     scroll(false)
     report('')
     setCredential(false)
-    setPending({ text: reset ? '/reset' : text, files })
+    setPending({ key: request.requestId, text, reset, files })
     stream('')
     if (!resetButton) type('')
     if (!reset) express('thinking')
+    const output = chatStream(signal, stream)
     let complete = false
     try {
       const payload = await encodeAttachments(files)
@@ -224,6 +340,8 @@ export function TodayChat() {
         }),
       )
       if (!res.body) throw Error('未收到回复，请刷新查看历史。')
+      if (signal.aborted) return
+      if (!reset) onSent()
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
       let buffer = ''
       for (;;) {
@@ -236,14 +354,25 @@ export function TodayChat() {
           if (!line.trim()) continue
           const item: StreamEvent = JSON.parse(line)
           if (item.error) throw Error(item.error)
-          if (item.delta) stream((old) => old + item.delta)
+          if (item.delta) output.append(item.delta)
           if (item.activities) track(item.activities)
           if (item.mood) express(item.mood)
-          if (item.done) complete = true
+          if (item.done) {
+            complete = true
+            const { userId, replyId } = item
+            if (userId && replyId)
+              setLocalKeys((previous) => ({
+                ...previous,
+                [userId]: request.requestId + 'user',
+                [replyId]: request.requestId + 'assistant',
+              }))
+          }
         }
         if (done) break
       }
       if (!complete) throw Error('回复中断，请先核对历史记录。')
+      await output.drain()
+      if (signal.aborted) return
       attachments.sent(resetButton)
       void refresh().catch(() => notify('暂时无法刷新工作台，请稍后重试。'))
     } catch (e) {
@@ -255,21 +384,15 @@ export function TodayChat() {
         if (files.length) attachments.restore(files)
       }
     } finally {
-      if (!signal.aborted) {
-        await load()
-        if (!signal.aborted) {
-          turn.current = null
-          setPending(null)
-          stream('')
-        }
-      }
+      output.stop()
+      if (!signal.aborted) await load(undefined, signal)
     }
   }
 
   const expired = history?.expiresAt != null && history.expiresAt <= data.now
-  const syncHistory = () => {
+  const syncHistory = useCallback(() => {
     if (!turn.current && !read.current) void load()
-  }
+  }, [endpoint])
   const suggest = (text: string, memo = false) => {
     attachments.memo(memo)
     type(text)
@@ -285,15 +408,18 @@ export function TodayChat() {
         ref={log}
         role="log"
         aria-label="今日对话记录"
+        aria-busy={!!pending}
         className="today-chat-log"
-        onScroll={(e) => {
-          const el = e.currentTarget
-          el.classList.toggle('hasPrevious', el.scrollTop > 12)
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 36
-          scroll(!follow.current)
+        onScroll={trackPosition}
+        onClickCapture={(e) => {
+          // Leave the reader at the top of the content they just revealed.
+          if ((e.target as Element).closest('.foldToggle, .chatSteps summary')) {
+            follow.current = false
+            requestAnimationFrame(trackPosition)
+          }
         }}
       >
-        <div className="turns">
+        <div className="turns" ref={turns}>
           {history?.hasMore && (
             <button
               className="textBtn older"
@@ -339,77 +465,17 @@ export function TodayChat() {
               )}
             </div>
           )}
-          {messages.map((m, i) => {
-            const previous = messages[i - 1]
-            const memo = m.memo
-            const source = m.memoDraft ?? (previous?.role === 'user' ? previous : undefined)
-            if (m.role === 'system')
-              return (
-                <div className="today-chat-boundary" key={m.id}>
-                  {m.text}
-                </div>
-              )
-            return (
-              <div
-                key={m.id}
-                className={'bubble ' + m.role}
-                title={new Date(m.createdAt).toLocaleString('zh-CN', { timeZone: data.settings.timezone })}
-              >
-                {m.role === 'assistant' ? (
-                  <>
-                    <ActivitySteps items={m.activities || []} />
-                    <MarkdownReply text={m.text} />
-                    <ChatOperations operations={m.operations} scope="today" onRefresh={syncHistory} />
-                  </>
-                ) : (
-                  <>
-                    <MessageAttachments files={m.attachments} />
-                    {m.text && <span>{m.text}</span>}
-                  </>
-                )}
-                {m.role === 'assistant' &&
-                  memo &&
-                  data.memories.some((entry) => entry.id === memo.memoryId) && (
-                    <button
-                      className="chatAction max-w-full"
-                      onClick={() => open({ type: 'memory', id: memo.memoryId })}
-                    >
-                      <NotebookPen size={14} />
-                      <span className="truncate">查看 {memo.projectName} 备忘</span>
-                      <ChevronRight size={14} />
-                    </button>
-                  )}
-                {m.role === 'assistant' && !memo && m.action && source && (
-                  <ProjectChoice
-                    action={m.action}
-                    text={source.text}
-                    attachments={source.attachments}
-                    memoDraft={m.memoDraft ? { id: m.id, onSaved: syncHistory } : undefined}
-                  />
-                )}
-                {m.role === 'assistant' && m.config && !m.operations?.length && (
-                  <a className="chatAction" href="#settings">
-                    核对变更
-                    <ChevronRight size={14} />
-                  </a>
-                )}
-              </div>
-            )
-          })}
+          {timeline.map((m, i) => (
+            <TodayBubble
+              key={m.id < 0 ? pending!.key + m.role : localKeys[m.id] || m.id}
+              m={m}
+              previous={messages[i - 1]}
+              files={m.id === -1 ? pending?.files : undefined}
+              syncHistory={syncHistory}
+            />
+          ))}
           {expired && !pending && (
             <div className="today-chat-boundary">已闲置 24 小时，下一条消息将开始新的上下文</div>
-          )}
-          {pending && pending.text !== '/reset' && (
-            <>
-              <div className="bubble user">
-                <LocalAttachments files={pending.files} />
-                {pending.text && <span>{pending.text}</span>}
-              </div>
-              <div className="bubble assistant">
-                <ActivitySteps items={activities} live={!reply} />
-                {reply && <MarkdownReply text={reply} />}
-              </div>
-            </>
           )}
         </div>
       </div>
@@ -438,7 +504,7 @@ export function TodayChat() {
               className="textBtn"
               onClick={() => {
                 report('')
-                void load()
+                syncHistory()
               }}
             >
               刷新记录
@@ -488,7 +554,7 @@ export function TodayChat() {
               className="textBtn reset"
               aria-label="重置上下文"
               title="重置上下文并保留聊天记录"
-              disabled={pending?.text === '/reset' || (!pending && !history?.expiresAt) || expired}
+              disabled={pending?.reset || (!pending && !history?.expiresAt) || expired}
               onClick={() => submit(true)}
             >
               <RotateCcw size={14} />

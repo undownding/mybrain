@@ -5,6 +5,30 @@ import type { ChatAttachment, Issue, IssueTodo, Space } from './contracts.ts'
 import type { PreparedAttachment } from './chat-attachments.ts'
 import { maxAttachments, maxAttachmentBytes } from './chat-limits.ts'
 import { invalid } from './ext-policy.ts'
+import { recordTitle } from './record-title.ts'
+
+// An explicit title/body pair belongs to the author. Only split inputs where
+// the entire request was supplied as the title, as in memo and task capture.
+export function issueParts(title: string, body = '') {
+  if (body) return { title, body }
+  const label = recordTitle(title)
+  return { title: label, body: label === title ? '' : title }
+}
+
+// Different requests can share an abbreviated heading. Compare the original
+// request too, retaining the existing same-title rule for explicit headings.
+export function duplicateIssue(ctx: Space, projectId: string, title: string, includeDone = false) {
+  return one(
+    ctx,
+    `SELECT 1 FROM issues i LEFT JOIN issue_bodies b ON b.issueId=i.id
+     WHERE i.projectId=? AND (? OR i.status<>'done') AND (i.title=? OR (i.title=? AND b.body=?))`,
+    projectId,
+    Number(includeDone),
+    title,
+    recordTitle(title),
+    title,
+  )
+}
 
 // Keep tool arguments stable through duplicate-call detection. Allocate IDs
 // only when normalizing the edit that will be stored or confirmed.

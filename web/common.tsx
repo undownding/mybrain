@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import {
   X,
@@ -14,10 +14,6 @@ import {
   Terminal,
   Orbit,
   Shapes,
-  CalendarDays,
-  ChevronRight,
-  ListChecks,
-  Paperclip,
 } from 'lucide-react'
 import type { AppData, Issue, Project, Run, Status } from '../server/contracts.ts'
 export const statuses = {
@@ -159,136 +155,8 @@ export function issueKeywords(issue: Issue) {
   return [
     issue.title,
     issue.body,
+    issue.prUrl,
     issue.todos?.map((t) => t.title).join(' '),
     issue.attachments?.map((f) => f.name).join(' '),
   ].join(' ')
-}
-
-export function IssueSummary({ issue, project }: { issue: Issue; project?: Project }) {
-  const { open } = useUI()
-  const late = !!issue.dueAt && issue.dueAt < Date.now() && issue.status !== 'done'
-  return (
-    <button className="itemInfo" onClick={() => open({ type: 'issue', id: issue.id })}>
-      <strong className={issue.status === 'done' ? 'strike' : ''}>{issue.title}</strong>
-      {issue.body && <span className="issueExcerpt">{issue.body}</span>}
-      <span className="meta">
-        {project && (
-          <span>
-            <i className="dot" style={{ background: project.color }} />
-            {project.name}
-          </span>
-        )}
-        {issue.dueAt && (
-          <span className={late ? 'danger' : ''}>
-            <CalendarDays size={13} />
-            {date(issue.dueAt, true)} {late ? '已逾期' : '截止'}
-          </span>
-        )}
-        {issue.snoozeUntil && issue.snoozeUntil > Date.now() && <span>已暂缓</span>}
-        {!!issue.attachments?.length && (
-          <span>
-            <Paperclip size={13} />
-            {issue.attachments.length} 个附件
-          </span>
-        )}
-        {!project && !issue.dueAt && ago(issue.updatedAt)}
-      </span>
-    </button>
-  )
-}
-
-export function TodoList({ issue, compact = false }: { issue: Issue; compact?: boolean }) {
-  const { save } = useUI()
-  const [changing, setChanging] = useState(false)
-  const todos = issue.todos
-  if (!todos?.length) return null
-  const finished = todos.filter((t) => t.done).length
-  return (
-    <details className="todoList" open={!compact && issue.status !== 'done'}>
-      <summary>
-        <ListChecks size={15} />
-        {todos.length - finished} 项待办
-        <progress max={todos.length} value={finished} aria-label="待办进度" />
-        {finished}/{todos.length}
-        <ChevronRight size={14} />
-      </summary>
-      {todos.map((todo) => (
-        <label key={todo.id} className="todoCheck">
-          <input
-            type="checkbox"
-            checked={todo.done}
-            disabled={changing}
-            onChange={async (e) => {
-              const done = e.target.checked
-              setChanging(true)
-              try {
-                await save('/issues/todo', { id: issue.id, todoId: todo.id, done })
-              } finally {
-                setChanging(false)
-              }
-            }}
-          />
-          <span>{todo.title}</span>
-        </label>
-      ))}
-    </details>
-  )
-}
-
-export function Issues({
-  items,
-  showProject = true,
-  compact = false,
-}: {
-  items: Issue[]
-  showProject?: boolean
-  compact?: boolean
-}) {
-  const { open, data, save, express } = useUI()
-  return (
-    <div className="issueRows">
-      {items.map((i) => {
-        const p = data.projects.find((p) => p.id === i.projectId)!
-        const suggestion = data.suggestions.find((s) => s.issueId === i.id)
-        return (
-          <div className="issueRow" key={i.id}>
-            <button
-              className={'tick ' + i.status}
-              aria-label={i.status === 'done' ? '重新打开' : '完成事项'}
-              onClick={async () => {
-                if (
-                  i.status === 'review' &&
-                  data.runs.some((r) => r.issueId === i.id && r.status === 'review')
-                )
-                  return open({ type: 'issue', id: i.id })
-                if (
-                  (await save(
-                    '/issues/update',
-                    { id: i.id, status: i.status === 'done' ? 'todo' : 'done' },
-                    i.status === 'done' ? '已重新打开' : '已完成',
-                  )) &&
-                  i.status !== 'done'
-                )
-                  express('celebrate')
-              }}
-            >
-              <CircleCheck size={18} />
-            </button>
-            <div className="grow">
-              <IssueSummary issue={i} project={showProject ? p : undefined} />
-              {suggestion && (
-                <button className="clue" onClick={() => open({ type: 'issue', id: i.id })}>
-                  {suggestion.detail}
-                </button>
-              )}
-              <TodoList issue={i} compact={compact} />
-            </div>
-            <button onClick={() => open({ type: 'issue', id: i.id })}>
-              <State status={i.status} />
-            </button>
-          </div>
-        )
-      })}
-    </div>
-  )
 }

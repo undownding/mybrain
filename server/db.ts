@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'n
 import { resolve, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Settings, Scope, Space } from './contracts.ts'
+import { recordTitle } from './record-title.ts'
 export const rootDir = resolve(process.env.MYBRAIN_HOME || '.mybrain')
 export const defaults: Settings = {
   timezone: 'Asia/Shanghai',
@@ -96,7 +97,7 @@ export function openSpace(scope: Scope, root = rootDir): Space {
  CREATE TABLE IF NOT EXISTS versions(id TEXT REFERENCES memories ON DELETE CASCADE,version INTEGER,text TEXT,updatedAt INTEGER,PRIMARY KEY(id,version));
  CREATE TABLE IF NOT EXISTS suggestions(id TEXT PRIMARY KEY,projectId TEXT NOT NULL REFERENCES projects,issueId TEXT REFERENCES issues ON DELETE CASCADE,title TEXT NOT NULL,detail TEXT NOT NULL,evidence TEXT NOT NULL,createdAt INTEGER NOT NULL,state TEXT NOT NULL,kind TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS pulls(slug TEXT,number INTEGER,title TEXT NOT NULL,url TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,updatedAt INTEGER NOT NULL, PRIMARY KEY(slug,number));
- CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,issueId TEXT NOT NULL REFERENCES issues,projectId TEXT NOT NULL REFERENCES projects,repoId TEXT NOT NULL REFERENCES repos,goal TEXT NOT NULL,acceptance TEXT NOT NULL,status TEXT NOT NULL,threadId TEXT,worktree TEXT,diff TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,issueId TEXT NOT NULL REFERENCES issues,projectId TEXT NOT NULL REFERENCES projects,repoId TEXT NOT NULL REFERENCES repos,goal TEXT NOT NULL,acceptance TEXT NOT NULL,status TEXT NOT NULL,threadId TEXT,worktree TEXT,diff TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,title TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS run_git(
    runId TEXT PRIMARY KEY REFERENCES runs ON DELETE CASCADE,
    baseRef TEXT NOT NULL,baseSha TEXT NOT NULL,compareRef TEXT,compareSha TEXT,switchFrom TEXT,
@@ -111,6 +112,11 @@ export function openSpace(scope: Scope, root = rootDir): Space {
  CREATE TABLE IF NOT EXISTS context_reset(projectId TEXT PRIMARY KEY REFERENCES projects,at INTEGER NOT NULL);
  `)
   const ctx = { scope, dir, db }
+  tx(ctx, () => {
+    if (!one(ctx, "SELECT 1 FROM pragma_table_info('runs') WHERE name='title'"))
+      db.exec("ALTER TABLE runs ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+    backfillRunTitles(ctx)
+  })
   initializeToday(ctx)
   // Keep payloads out of message rows, history and the model's text-only
   // paths. The encrypted SQLite snapshot and cascading deletes cover both.
@@ -127,6 +133,13 @@ export function openSpace(scope: Scope, root = rootDir): Space {
   CREATE TABLE IF NOT EXISTS run_materials(runId TEXT REFERENCES runs(id) ON DELETE CASCADE,attachmentId TEXT REFERENCES chat_attachments(id) ON DELETE CASCADE,digest TEXT NOT NULL, PRIMARY KEY(runId,attachmentId));
   CREATE INDEX IF NOT EXISTS chat_attachments_today ON chat_attachments(todayId);`)
   return ctx
+}
+// Use the run's own original request. An issue can have several distinct runs,
+// and later edits to the issue or follow-up messages must not rename them.
+export function backfillRunTitles(ctx: Space) {
+  const rows = all<{ id: string; goal: string }>(ctx, "SELECT id,goal FROM runs WHERE title=''")
+  for (const { id, goal } of rows)
+    write(ctx, 'UPDATE runs SET title=? WHERE id=?', recordTitle(goal) || 'Codex 任务', id)
 }
 export function one<T>(ctx: Space, sql: string, ...args: SQLInputValue[]) {
   return ctx.db.prepare(sql).get(...args) as T | undefined

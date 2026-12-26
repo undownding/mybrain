@@ -3,7 +3,7 @@ import type { Space, Issue, Project, ChatAttachment } from './contracts.ts'
 import { all, one, tx, write } from './db.ts'
 import { lookup } from './tasks.ts'
 import { withAttachments } from './chat-attachments.ts'
-import { saveIssueText } from './issue-details.ts'
+import { issueParts, saveIssueText } from './issue-details.ts'
 
 export type MemoReceipt = { projectId: string; projectName: string; issueId: string; memoryId: string }
 export type MemoDraft = { text: string; attachments?: ChatAttachment[] }
@@ -20,26 +20,31 @@ export type TodayNote = {
 
 export function insertIssue(
   ctx: Space,
-  info: Pick<Issue, 'projectId' | 'title' | 'status' | 'body' | 'todos'> & { dueAt?: number | null },
+  info: Pick<Issue, 'projectId' | 'title' | 'status' | 'body' | 'todos'> & {
+    dueAt?: number | null
+    prUrl?: string | null
+  },
   sourceId: string | null = null,
 ) {
   return tx(ctx, () => {
     lookup(ctx, 'projects', info.projectId)
+    const { title, body } = issueParts(info.title, info.body)
     const key = randomUUID(),
       now = Date.now()
     write(
       ctx,
-      'INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
+      'INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,NULL,?)',
       key,
       info.projectId,
-      info.title,
+      title,
       info.status,
       sourceId,
       now,
       now,
       info.dueAt ?? null,
+      info.prUrl ?? null,
     )
-    saveIssueText(ctx, key, info)
+    saveIssueText(ctx, key, { body, todos: info.todos })
     write(ctx, 'UPDATE projects SET updatedAt=? WHERE id=?', now, info.projectId)
     return key
   })
@@ -79,7 +84,7 @@ export function recordNote(
     )
     if (!source) throw Error('备忘来源已失效')
     const issueId = track
-      ? insertIssue(ctx, { projectId: project.id, title: text.slice(0, 2000), status: 'inbox' }, sourceId)
+      ? insertIssue(ctx, { projectId: project.id, title: text, status: 'inbox', prUrl }, sourceId)
       : ''
     const memoryId = randomUUID()
     const now = Date.now()
@@ -94,7 +99,6 @@ export function recordNote(
       now,
       now,
     )
-    if (prUrl && issueId) write(ctx, 'UPDATE issues SET prUrl=? WHERE id=?', prUrl, issueId)
     return { projectId: project.id, projectName: project.name, issueId, memoryId }
   })
 }

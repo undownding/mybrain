@@ -68,6 +68,9 @@ try {
     const title = '核对' + (mobile ? '手机' : '桌面') + '上的操作流程'
     const body = '从登录页进入项目，核对时间展示、按钮反馈和窄屏布局。'
     await dialog.getByLabel('事项标题').fill(title)
+    const prUrl = 'https://github.com/demo/example/pull/42'
+    await dialog.getByLabel('关联 PR').fill(prUrl)
+    if (!mobile) assert.ok((await dialog.boundingBox())!.width > 950)
     const content = dialog.getByLabel('正文')
     await content.fill(body)
     await content.evaluate((input) => {
@@ -98,6 +101,19 @@ try {
     const row = page.locator('.issueRow').filter({ hasText: title })
     await row.getByText(body).waitFor()
     await row.getByText('2 个附件').waitFor()
+    const link = row.getByRole('link', { name: 'PR #42' })
+    assert.equal(await link.getAttribute('target'), '_blank')
+    assert.equal(await link.getAttribute('href'), prUrl)
+    // Exercise opening the real anchor without making a network request.
+    await page.context().route(prUrl, (route) => route.fulfill({ body: 'PR fixture' }))
+    const popup = page.waitForEvent('popup')
+    await link.click()
+    const pr = await popup
+    await pr.waitForURL(prUrl)
+    await pr.close()
+    assert.equal((await snapshot()).issues.find((i) => i.projectId === projectId)?.status, 'inbox')
+    await page.getByLabel('筛选状态').selectOption('pull')
+    await row.locator('.todoList summary').click()
     assert.ok(await row.getByRole('checkbox', { name: first }).isChecked())
     await row.getByRole('checkbox', { name: second }).click()
     await row.getByText('0 项待办', { exact: false }).waitFor()
@@ -108,12 +124,21 @@ try {
       await page.setViewportSize({ width: 375, height: 812 })
     }
     await button(page, '看板').click()
+    assert.equal(
+      await page.locator('.board').getByRole('link', { name: 'PR #42' }).getAttribute('href'),
+      prUrl,
+    )
+    await page.locator('.board summary').click()
     await page.locator('.board').getByRole('checkbox', { name: first }).click()
     await page.locator('.board summary').filter({ hasText: '1 项待办' }).waitFor()
     await capture(page, 'board-' + tag)
     await button(page, '列表').click()
     await page.getByPlaceholder('搜索事项…').fill('核对说明')
     await row.getByText(title).click()
+    assert.equal(
+      await dialog.getByRole('link', { name: '查看变更' }).getAttribute('href'),
+      prUrl + '/files',
+    )
     await button(page, '查看 界面截图.png').click()
     await page
       .locator('.attachmentDialog[open] > img')
@@ -173,11 +198,18 @@ try {
     await page.getByLabel('筛选项目').selectOption(projectId)
     await row.getByText(title).click()
     await button(page, '交给 Codex').click()
+    if (!mobile) assert.ok((await dialog.boundingBox())!.width > 850)
+    assert.equal(await dialog.getByLabel('任务标题').inputValue(), title)
+    const taskTitle = '验证登录与布局'
+    await dialog.getByLabel('任务标题').fill(taskTitle)
+    assert.equal(await dialog.getByLabel('任务目标').inputValue(), body + '\n\n- [x] 核对间距')
     await dialog.getByText('指定 Git 基线', { exact: false }).click()
     await dialog.getByLabel('任务基线').fill('topic')
     await dialog.getByLabel('只读对照').fill('main')
     await button(page, '预览任务').click()
     await dialog.getByText('基线 · topic · ' + sha).waitFor()
+    await dialog.getByRole('heading', { name: taskTitle }).waitFor()
+    assert.equal((await snapshot()).runs.find((run) => run.issueId === issue.id)?.title, taskTitle)
     await dialog.getByText(/主机.*Codex.*Skills 和 MCP/).waitFor()
     await capture(page, 'dispatch-' + tag)
     await button(page, '确认执行').click()
@@ -213,6 +245,81 @@ try {
       await job
       ctx.db.close()
     }
+    // Simulate a completed retry. The issue row should open this result
+    // directly and accepting it must update both histories.
+    await button(page, '继续执行').click()
+    await button(page, '中断').waitFor()
+    const retry = openSpace('work', home)
+    try {
+      assert.ok(
+        await runNext(retry, async ({ event }) => {
+          event('command', 'pnpm test\n退出码 0\n24 tests passed')
+          event('files', 'web/login.tsx\nweb/styles.css')
+          return {
+            summary:
+              '### 验证结果\n\n已修复登录页布局，**全部测试通过**。\n\n- 检查窄屏换行\n- 核对按钮间距',
+            diff: [
+              'diff --git a/web/login.tsx b/web/login.tsx',
+              '--- a/web/login.tsx',
+              '+++ b/web/login.tsx',
+              '@@ -1 +1 @@',
+              '-<div>登录</div>',
+              '+<button>登录</button>',
+              'diff --git a/web/styles.css b/web/styles.css',
+              '--- a/web/styles.css',
+              '+++ b/web/styles.css',
+              '@@ -0,0 +1 @@',
+              '+.button { padding: 8px 12px; }',
+            ].join('\n'),
+          }
+        }),
+      )
+    } finally {
+      retry.db.close()
+    }
+    await dialog.getByRole('heading', { name: '验证结果' }).waitFor()
+    await page.keyboard.press('Escape')
+    await row.getByRole('button', { name: '验收结果' }).waitFor()
+    await capture(page, 'review-' + tag)
+    await row.getByRole('button', { name: '验收结果' }).click()
+    await dialog.locator('.runResult strong').filter({ hasText: '全部测试通过' }).waitFor()
+    assert.equal(await dialog.getByRole('link', { name: 'PR #42' }).getAttribute('href'), prUrl)
+    if (!mobile) assert.ok((await dialog.boundingBox())!.width > 1000)
+    await capture(page, 'result-' + tag)
+    await dialog.getByRole('button', { name: /代码变更/ }).click()
+    await dialog.locator('.runDiff .remove').filter({ hasText: '-<div>登录</div>' }).waitFor()
+    await dialog.getByText('web/styles.css', { exact: true }).click()
+    await dialog.locator('.runDiff .add').filter({ hasText: 'padding' }).waitFor()
+    await dialog.getByText('新增 2 行 · 删除 1 行').waitFor()
+    await capture(page, 'diff-' + tag)
+    await button(page, '全部收起').click()
+    assert.equal(await dialog.locator('.diffFile pre').count(), 0)
+    await button(page, '全部展开').click()
+    assert.equal(await dialog.locator('.diffFile pre').count(), 2)
+    if (mobile) {
+      await page.setViewportSize({ width: 320, height: 640 })
+      await capture(page, 'diff-narrow')
+      await page.setViewportSize({ width: 375, height: 812 })
+    }
+    await dialog.getByRole('button', { name: /执行日志/ }).click()
+    await dialog.locator('.runLog summary').getByText('pnpm test').click()
+    await dialog.locator('.runLog pre').filter({ hasText: '24 tests passed' }).waitFor()
+    await capture(page, 'log-' + tag)
+    await button(page, '继续执行').click()
+    await dialog.getByLabel('补充要求').fill('补充本地验证')
+    await button(page, '取消').click()
+    await button(page, '接受结果').click()
+    await dialog.locator('.runHeading').getByText('已验收').waitFor()
+    assert.equal((await snapshot()).issues.find((i) => i.id === issue.id)?.status, 'done')
+    await page.keyboard.press('Escape')
+    await page.goto(origin + '/#runs')
+    await page.getByLabel('筛选项目').selectOption(projectId)
+    await page.getByLabel('筛选执行状态').selectOption('accepted')
+    await page.getByLabel('搜索执行记录').fill('全部测试通过')
+    await page.locator('.runRow').getByText(taskTitle, { exact: true }).waitFor()
+    await capture(page, 'runs-' + tag)
+    await page.locator('.runRow').click()
+    await dialog.getByRole('heading', { name: '验证结果' }).waitFor()
     await page.keyboard.press('Escape')
 
     await page.goto(origin + '/#memory')

@@ -4,6 +4,7 @@ import { all, one, tx, write } from './db.ts'
 import type { Snapshot } from './evidence-github.ts'
 import { promptData } from './chat-safety.ts'
 import { aliases } from './evidence-match.ts'
+import { duplicateIssue, issueParts, saveIssueText } from './issue-details.ts'
 
 export function stableId(data: string) {
   const hex = createHash('sha256').update(data).digest('hex')
@@ -239,26 +240,30 @@ export async function dream(
           continue
         if (key === 'issues') {
           if (
-            !one(
+            one(
               ctx,
-              'SELECT 1 FROM issues WHERE projectId=? AND (sourceId=? OR title=?) UNION ALL SELECT 1 FROM memories WHERE sourceId=?',
+              'SELECT 1 FROM issues WHERE projectId=? AND sourceId=? UNION ALL SELECT 1 FROM memories WHERE sourceId=?',
               pid,
               source.id,
-              entry.quote,
               source.id,
-            )
+            ) ||
+            duplicateIssue(ctx, pid, entry.quote, true)
           )
-            write(
-              ctx,
-              `INSERT INTO issues(id,projectId,title,status,sourceId,createdAt,updatedAt)
-              VALUES(?,?,?,'inbox',?,?,?)`,
-              randomUUID(),
-              pid,
-              entry.quote,
-              source.id,
-              source.createdAt,
-              now,
-            )
+            continue
+          const id = randomUUID()
+          const parts = issueParts(entry.quote)
+          write(
+            ctx,
+            `INSERT INTO issues(id,projectId,title,status,sourceId,createdAt,updatedAt)
+            VALUES(?,?,?,'inbox',?,?,?)`,
+            id,
+            pid,
+            parts.title,
+            source.id,
+            source.createdAt,
+            now,
+          )
+          if (parts.body) saveIssueText(ctx, id, parts)
         } else if ('kind' in entry && (entry.kind === 'fact' || entry.kind === 'decision'))
           remember(ctx, source, entry.kind, entry.quote, now)
       }

@@ -179,6 +179,17 @@ describe('可靠同步', () => {
     expect(candidates()[0].kind).toBe('merged')
     expect(call).toHaveBeenCalledTimes(3)
   })
+  it('从拆分后的完整正文核查明确的 PR 链接，忽略标题里截断的编号', async () => {
+    write(ctx, 'UPDATE issues SET title=?', source.slice(0, -1) + '…')
+    write(ctx, "INSERT INTO issue_bodies VALUES('i',?)", source + '\n复查异常')
+    const call = vi.fn<Fetcher>(async (url) =>
+      Response.json(url.endsWith('/42') ? { ...pr(), state: 'closed', merged_at: d } : []),
+    )
+    await sync(ctx, morning, { fetcher: call })
+    expect(candidates()[0].kind).toBe('merged')
+    expect(call.mock.calls.some(([url]) => url.endsWith('/42'))).toBe(true)
+    expect(call.mock.calls.some(([url]) => url.endsWith('/4'))).toBe(false)
+  })
   it('检查旧 PR、文件和已关联历史记录且不跟随外站链接', async () => {
     const old = new Date(morning - 15 * DAY).toISOString()
     const call = vi.fn<Fetcher>(async (url, init) => {

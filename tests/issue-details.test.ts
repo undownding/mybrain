@@ -12,6 +12,7 @@ import { insertMessage } from '../server/memos.ts'
 import { authDB, newCode } from '../server/pair.ts'
 import type { Issue, Space } from '../server/contracts.ts'
 import { issuesWithDetails } from '../server/issue-details.ts'
+import { recordTitle } from '../server/record-title.ts'
 
 let root: string, ctx: Space, app: Awaited<ReturnType<typeof buildApp>>, projectId: string
 const headers = { origin: 'http://localhost', host: 'localhost', cookie: '' }
@@ -75,6 +76,40 @@ it('preserves old issues, checks a single todo independently, and rejects stale 
   })
   expect((await post('issues/update', { id, body: '', todos: [] })).statusCode).toBe(200)
   expect((await issues()).find((i) => i.id === id)).toMatchObject({ body: '', todos: [] })
+})
+
+it('splits pasted requests, validates PR links on creation, and preserves independent edits', async () => {
+  const prUrl = 'https://github.com/acme/app/pull/35'
+  const title = '预览变更\n\n移动端核对结果\n检查附件'
+  const id = await create({ title, prUrl })
+  expect((await issues())[0]).toMatchObject({ id, title: '预览变更', body: title, prUrl })
+  expect(
+    (await post('issues', { projectId, title, prUrl: 'https://example.org/pull/35' })).statusCode,
+  ).toBe(400)
+  await post('issues/update', { id, title: '新标题' })
+  expect((await issues())[0]).toMatchObject({ title: '新标题', body: title, prUrl })
+  const long = '检查浏览器缓存。' + '变化'.repeat(70)
+  await post('issues/update', { id, title: long, body: '', prUrl: null })
+  expect((await issues())[0]).toMatchObject({ title: long, body: '', prUrl: null })
+  await post('issues/update', { id, title: long + '再核对' })
+  expect((await issues())[0]).toMatchObject({ title: '检查浏览器缓存', body: long + '再核对' })
+  expect(recordTitle('🚀'.repeat(200))).toBe('🚀'.repeat(59) + '…')
+})
+
+it('keeps generated fields in sync with memo corrections until the issue is edited separately', async () => {
+  const text = '归档资料\n' + '准备交接'.repeat(600)
+  await post('conversations', { projectId, text, mode: 'memo' })
+  const [issue] = await issues()
+  expect(issue).toMatchObject({ title: '归档资料', body: text })
+  const memory = one<{ id: string }>(ctx, 'SELECT id FROM memories WHERE sourceId=?', issue.sourceId)!
+  const correct = (text: string) => post('memories', { projectId, id: memory.id, text })
+  await correct('先做预检')
+  expect((await issues())[0]).toMatchObject({ title: '先做预检', body: '' })
+  await correct('搭建环境\n再做预检')
+  expect((await issues())[0]).toMatchObject({ title: '搭建环境', body: '搭建环境\n再做预检' })
+  await post('issues/update', { id: issue.id, body: '独立修改' })
+  await correct('其他说明')
+  expect((await issues())[0]).toMatchObject({ title: '搭建环境', body: '独立修改' })
 })
 
 it('rejects invalid payloads without partially saving files or child rows', async () => {

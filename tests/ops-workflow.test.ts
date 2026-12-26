@@ -232,6 +232,33 @@ it('从今日跨轮查原备忘与指定 PR，更新原事项、到时提醒、�
   expect(one(ctx, 'SELECT status FROM runs')).toEqual({ status: 'accepted' })
   expect(one(ctx, 'PRAGMA foreign_key_check')).toBeUndefined()
 })
+it('派工可分别填写标题与正文，旧调用按完整目标查重', async () => {
+  async function dispatch(goal: string, title?: string) {
+    calls(['dispatch_task', { repoId, title, goal, acceptance: '检查结果' }])
+    answer()
+    await post('chat', { text: '请派工' })
+    const [card] = await cards()
+    if (card) expect((await decide(card)).state).toBe('applied')
+    return card
+  }
+  const initial = '检查登录\n' + '重试'.repeat(1200)
+  expect(await dispatch(initial)).toBeDefined()
+  expect(await dispatch(initial)).toBeUndefined()
+  expect(results()[0]).toHaveProperty('error')
+  const other = initial + '另一个平台'
+  expect(await dispatch(other)).toBeDefined()
+  expect(await dispatch('验证附件上传', '附件检查')).toBeDefined()
+  const rows = all(
+    ctx,
+    `SELECT i.title,b.body,r.goal,r.title task FROM issues i JOIN issue_bodies b ON i.id=b.issueId
+     JOIN runs r ON r.issueId=i.id ORDER BY i.rowid`,
+  )
+  expect(rows).toEqual([
+    { title: '检查登录', body: initial, goal: initial, task: '检查登录' },
+    { title: '检查登录', body: other, goal: other, task: '检查登录' },
+    { title: '附件检查', body: '验证附件上传', goal: '验证附件上传', task: '附件检查' },
+  ])
+})
 it('拒绝越权、旧卡、重置和模型伪造权限，项目局部补丁保留其他字段', async () => {
   calls(['update_project', { projectId, name: 'demo-next' }], ['list_projects', {}])
   answer()

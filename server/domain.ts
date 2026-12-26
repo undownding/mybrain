@@ -19,7 +19,7 @@ import { z } from 'zod'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { one, all, write, tx, settings, secret } from './db.ts'
 import type { Space, Issue, Message, Memory, Project, AppData, Repo, Run } from './contracts.ts'
-import { lookup, fail, propose, act, removeRun, details } from './tasks.ts'
+import { lookup, fail, propose, act, removeRun, details, runTitle } from './tasks.ts'
 import { describeGit, previewGit, saveTaskGit, taskRefs } from './task-git.ts'
 import { version, unchanged } from './ops-guard.ts'
 import { connected, chat } from './agent.ts'
@@ -66,7 +66,7 @@ export function snapshot(ctx: Space): AppData {
     ),
     runs: all(
       ctx,
-      "SELECT id,issueId,projectId,repoId,goal,acceptance,status,threadId,worktree,'' diff,substr(summary,1,400) summary,createdAt,updatedAt FROM runs ORDER BY updatedAt DESC",
+      "SELECT id,issueId,projectId,repoId,title,goal,acceptance,status,threadId,worktree,'' diff,substr(summary,1,400) summary,createdAt,updatedAt FROM runs ORDER BY updatedAt DESC",
     ),
     settings: cfg,
     connected: connected(ctx),
@@ -340,6 +340,7 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
     z.object({
       issueId: id,
       repoId: id,
+      title: runTitle.optional(),
       goal: z.string().trim().min(1).max(10000),
       acceptance: title,
       ...taskRefs,
@@ -349,7 +350,7 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
       if (lookup<Issue>(ctx, 'issues', v.issueId).projectId !== repo.projectId || !repo.path)
         fail('请选择本项目的本地仓库')
       const plan = await previewGit(ctx, repo, v)
-      return { id: propose(ctx, v.issueId, v.repoId, v.goal, v.acceptance, plan) }
+      return { id: propose(ctx, v.issueId, v.repoId, v.goal, v.acceptance, plan, v.title) }
     },
   )
   const gitSelection = z.object({ id, ...taskRefs })

@@ -1083,16 +1083,6 @@ dialog .chat {
 .evidence .textBtn {
   color: var(--blue);
 }
-.runModal pre {
-  max-height: 300px;
-  overflow: auto;
-  padding: 15px;
-  background: #1a2438;
-  color: #e5edff;
-  border-radius: 8px;
-  white-space: pre-wrap;
-  font-size: 12px;
-}
 .menuItems button {
   display: flex;
   align-items: center;

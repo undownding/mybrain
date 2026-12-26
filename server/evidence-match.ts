@@ -4,8 +4,15 @@ import type { Snapshot } from './evidence-github.ts'
 export type Link = { url: string; decision: string | null; updatedAt: number }
 type Match = { pull: Snapshot; reason: string; strong: boolean; decision?: string | null; score: number }
 
+export function evidenceText(issue: Issue) {
+  if (!issue.body) return issue.title
+  // A cut-off PR number in a generated heading is not a second PR.
+  if (issue.body.startsWith(issue.title.replace(/…$/, ''))) return issue.body
+  return issue.title + '\n' + issue.body
+}
+
 export function explicitURLs(issue: Issue) {
-  return [...issue.title.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\b/gi)]
+  return [...evidenceText(issue).matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\b/gi)]
     .map((m) => m[0])
     .concat(issue.prUrl || [])
     .map((u) => u.toLowerCase().split(/[?#]/)[0]!.replace(/\/$/, ''))
@@ -51,7 +58,8 @@ function similarity(title: string, content: string) {
 
 export function findMatch(issue: Issue, pulls: Snapshot[], links: Link[], repositories: number) {
   const explicit = explicitURLs(issue)
-  const refs = [...issue.title.matchAll(/(?:([\w.-]+\/[\w.-]+)(?:\/issues\/|#)|#)(\d+)\b/gi)]
+  const text = evidenceText(issue)
+  const refs = [...text.matchAll(/(?:([\w.-]+\/[\w.-]+)(?:\/issues\/|#)|#)(\d+)\b/gi)]
   let best: Match | undefined
   for (const pull of pulls) {
     const candidate: Match = { pull, score: 0, strong: false, reason: '' }
@@ -74,8 +82,11 @@ export function findMatch(issue: Issue, pulls: Snapshot[], links: Link[], reposi
       candidate.score = 40
       candidate.reason = '语义关联'
     } else {
-      const score = similarity(issue.title, pull.title + ' ' + pull.branch + ' ' + pull.body.slice(0, 5000))
-      const file = pull.files.find((file) => issue.title.includes(file))
+      const score = similarity(
+        text.slice(0, 2000),
+        pull.title + ' ' + pull.branch + ' ' + pull.body.slice(0, 5000),
+      )
+      const file = pull.files.find((file) => text.includes(file))
       if (score < 3 && !file) continue
       candidate.reason = file ? '涉及文件 ' + file : '标题、说明或分支存在相似词'
       candidate.score = file ? 30 : Math.min(score, 29)
