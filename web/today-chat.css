@@ -107,14 +107,17 @@
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--card) 75%, transparent);
+  background: color-mix(in srgb, var(--hero-ink) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hero-ink) 8%, transparent);
   color: var(--hero-ink);
   transition:
     background-color 0.15s,
     bottom var(--brief-motion);
 }
-.today .heroToggle:hover {
-  background: var(--card);
+@media (hover: hover) {
+  .today .heroToggle:hover {
+    background: color-mix(in srgb, var(--hero-ink) 11%, transparent);
+  }
 }
 .today .heroToggle svg {
   transition: transform var(--brief-motion);

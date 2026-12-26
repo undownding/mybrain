@@ -143,7 +143,7 @@ export function Today({ overview, close }: { overview: boolean; close: () => voi
   return (
     <div className="today">
       <section className={heroExpanded ? 'hero' : 'hero heroCollapsed'}>
-        <svg className="view" viewBox="0 0 720 200" preserveAspectRatio="none" aria-hidden="true">
+        <svg className="view" viewBox="0 0 720 200" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
           <circle cx="530" cy="118" r="105" fill="#ffffff" opacity=".32" />
           <ellipse
             cx="530"
