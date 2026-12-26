@@ -87,11 +87,11 @@ const authLabels = {
   connected: '已连接 ChatGPT',
 }
 const authHints = {
-  idle: '打开 ChatGPT 并授权工作台使用订阅额度。Passkey 仅用于登录 MyBrain。',
+  idle: '授权白龙对话和 AI 夜间整理使用 ChatGPT 订阅额度。Passkey 仅用于登录 MyBrain。',
   pending: '请在浏览器中完成授权。如果已关闭授权页面，可以重新开始。',
   verifying: '已收到回调，正在核对并保存凭据。完成后会自动更新。',
   failed: '工作台尚未获得授权，请重新连接 ChatGPT。',
-  connected: '工作台使用 ChatGPT 订阅，额度不足时暂停。',
+  connected: '白龙对话和 AI 夜间整理使用 ChatGPT 订阅，额度不足时暂停。',
 }
 const localBrowser = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
 
@@ -167,7 +167,11 @@ function ChatGPTConnection({ data, refresh, notify }: Props) {
   const connected = status ? status.state === 'connected' : data.connected
   async function change() {
     if (busy || (!connected && !localBrowser)) return
-    if (connected && !window.confirm('确定断开 ChatGPT 订阅？AI 对话和派工将暂停。')) return
+    if (
+      connected &&
+      !window.confirm('确定断开 ChatGPT 订阅？白龙在线对话和 AI 夜间整理将暂停。Codex 任务不受影响。')
+    )
+      return
     setBusy(true)
     showError('')
     try {
@@ -782,7 +786,7 @@ function Preferences({ data, refresh, notify }: Props) {
               title="ChatGPT 订阅"
               note={
                 <>
-                  对话和派工会将相关项目内容发给 OpenAI。
+                  白龙对话和 AI 夜间整理会将相关项目内容发给 OpenAI。
                   <a href="https://chatgpt.com/settings/usage" rel="noopener noreferrer" target="_blank">
                     管理用量
                   </a>
@@ -793,7 +797,10 @@ function Preferences({ data, refresh, notify }: Props) {
                 {data.connected ? '已授权' : '未连接'}
               </span>
             </Row>
-            <Row title="模型 ID" note="留空将使用账号可用模型。">
+            <Row
+              title="模型 ID"
+              note="仅用于白龙对话和 AI 夜间整理。留空自动选择。Codex 任务使用主机上的模型配置。"
+            >
               <input
                 aria-label="模型 ID"
                 value={draft.model}

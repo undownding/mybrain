@@ -190,10 +190,7 @@ export async function chat(
 }
 
 export async function execute(request: AgentRequest) {
-  const { ctx, signal, settings, repo, run } = request
-  signal.throwIfAborted()
-  const token = await accessToken(ctx)
-  const model = await selectModel(token, settings.model)
+  const { ctx, signal, repo, run } = request
   signal.throwIfAborted()
   const { tree, base, compare } = await prepareTaskTree(request)
   const dir = await mkdtemp(join(ctx.dir, 'git-view-'))
@@ -202,7 +199,7 @@ export async function execute(request: AgentRequest) {
     const origin = (await discoverGit(repo.path))?.slug || undefined
     const info = JSON.stringify({ origin, base, compare })
     request.event('git', '只读 Git 快照 · ' + info)
-    const result = await codexTurn(request, tree, token, model, { env, info })
+    const result = await codexTurn(request, tree, { env, info })
     signal.throwIfAborted()
     return { ...result, diff: await diffTree(ctx, repo, run) }
   } finally {

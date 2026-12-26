@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { recordTitle } from './record-title.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { all, one, settings, tx, write } from './db.ts'
-import { connected, execute, discard } from './agent.ts'
+import { all, one, tx, write } from './db.ts'
+import { execute, discard } from './agent.ts'
 import { saveTaskGit, taskGit } from './task-git.ts'
 import type { Space, Run, Issue, Repo, RunEvent, TaskGit } from './contracts.ts'
 export function fail(message: string, statusCode = 400): never {
@@ -90,7 +90,6 @@ export function act(ctx: Space, id: string, action: string, followup = '', appro
     ) {
       if (one(ctx, "SELECT 1 FROM jobs WHERE id=? AND state='running'", id))
         fail('上次执行正在退出，请稍后再试')
-      if (!connected(ctx)) fail('请先在设置中连接 ChatGPT 订阅')
       if (
         one(
           ctx,
@@ -178,7 +177,6 @@ export async function runNext(ctx: Space, runner = execute) {
       ctx,
       run,
       repo: lookup<Repo>(ctx, 'repos', run.repoId),
-      settings: settings(ctx),
       signal: ctrl.signal,
       event: (kind, text) => event(ctx, id, kind, text),
       progress: (patch) =>

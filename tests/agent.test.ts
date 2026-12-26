@@ -23,7 +23,7 @@ import { SignJWT, generateKeyPair, exportJWK } from 'jose'
 import { chat, connected, discard, execute } from '../server/agent.ts'
 import { codexTurn } from '../server/agent-codex.ts'
 import { beginLogin, logout, accessToken } from '../server/agent-auth.ts'
-import { defaults, openSpace, write } from '../server/db.ts'
+import { defaults, openSpace, saveSettings, write } from '../server/db.ts'
 import { previewGit } from '../server/task-git.ts'
 import { propose } from '../server/tasks.ts'
 import type { AgentRequest, Repo, Run, Space } from '../server/contracts.ts'
@@ -555,14 +555,12 @@ function agentRequest(): AgentRequest {
     repo,
     run,
     signal: new AbortController().signal,
-    settings: { ...defaults, model: 'test' },
     approve: vi.fn(async () => true),
     event: vi.fn(),
     progress: (patch) => Object.assign(run, patch),
   }
 }
 function setupRepo() {
-  credentials()
   mkdirSync(repo.path)
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', repo.path, ...args])
@@ -577,7 +575,7 @@ it('distinguishes missing launchers from failed command sandboxes before startin
   mkdirSync(repo.path)
   vi.stubEnv('PATH', '.:' + root)
   writeFileSync(join(repo.path, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
-  const start = () => codexTurn(req, repo.path, key, 'test')
+  const start = () => codexTurn(req, repo.path)
   await expect(start()).rejects.toThrow('Worker 找不到可执行的 Codex')
   if (process.platform !== 'linux') return
   writeFileSync(
@@ -595,6 +593,33 @@ exit 1
   expect(req.event).not.toHaveBeenCalled()
   expect(run.threadId).toBeNull()
 })
+
+it.each([null, { type: 'apiKey' }])(
+  'stops before starting a thread without a native ChatGPT account (%j)',
+  async (account) => {
+    credentials()
+    mkdirSync(repo.path)
+    vi.stubEnv('PATH', root + ':' + process.env.PATH)
+    writeFileSync(
+      join(root, 'codex'),
+      `#!${process.execPath}
+if(process.argv[2]==='sandbox') process.exit(0)
+if(process.argv[2]==='mcp'){console.log('[]');process.exit(0)}
+require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {method,id}=JSON.parse(line)
+  if(method==='initialized') return
+  if(method!=='initialize' && method!=='account/read')process.exit(1)
+  console.log(JSON.stringify({id,result:method==='initialize'?{}:{account:${JSON.stringify(account)}, requiresOpenaiAuth:true}}))
+})
+`,
+      { mode: 0o700 },
+    )
+    const req = agentRequest()
+    await expect(codexTurn(req, repo.path)).rejects.toThrow('codex login')
+    expect(run.threadId).toBeNull()
+    expect(req.event).not.toHaveBeenCalled()
+  },
+)
 
 it('starts, approves, resumes and discards only an isolated checkout with staged + new file preview', async () => {
   setupRepo()
@@ -623,28 +648,41 @@ it('starts, approves, resumes and discards only an isolated checkout with staged
       '\n' +
       `
 const tokenKey=Object.keys(process.env).find(name=>name.startsWith('MYBRAIN_CODEX_TOKEN_'))
-if(process.argv[2]==='sandbox')process.exit(tokenKey || process.env.ACCESS_TOKEN ? 1 : 0)
+if(tokenKey || process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY || process.env.ACCESS_TOKEN)process.exit(5)
+if(process.argv[2]==='sandbox')process.exit(0)
 if(process.argv[2]==='mcp'){
-  if (tokenKey || process.env.ACCESS_TOKEN || process.cwd() !== process.env.CODEX_HOME) process.exit(1)
+  if (process.cwd() !== process.env.CODEX_HOME) process.exit(1)
   console.log('[]')
   process.exit(0)
 }
 const fs=require('node:fs'), lines=require('node:readline').createInterface({input:process.stdin})
 const send=msg=>console.log(JSON.stringify(msg))
-const threadId='thread',turnId='turn'
-let resumed=false, permissions
+const turnId='turn'
+let threadId='thread',resumed=false, permissions, authenticated=false
 lines.on('line',line=>{
   const {id,method,result,params}=JSON.parse(line)
   if(method==='initialize')send({id,result:{}})
+  if(method==='account/read'){
+    authenticated=params.refreshToken===false
+    send({id,result:{account:{type:'chatgpt'},requiresOpenaiAuth:true}})
+  }
+  if(method==='thread/read'){
+    if(!authenticated||params.includeTurns!==false)process.exit(6)
+    send({id,result:{thread:{id:params.threadId,cwd:process.cwd(),
+      modelProvider:params.threadId==='legacy'?'openai_chatgpt_plan':'openai'}}})
+  }
   if(method==='skills/list'){
     if (params.cwds[0] !== process.cwd()) process.exit(4)
     send({id,result:{data:[{cwd:process.cwd(),skills:${JSON.stringify(skills)},errors:[]}]}})
   }
-  if(method==='thread/start'||method==='thread/resume') {
-    resumed=method==='thread/resume'
+  if(method==='thread/start'||method==='thread/resume'||method==='thread/fork') {
+    if(!authenticated||params.modelProvider!=='openai'||'model' in params)process.exit(7)
+    resumed=method!=='thread/start'
+    if((params.threadId==='legacy')!==(method==='thread/fork'))process.exit(8)
+    threadId=method==='thread/fork'?'forked':params.threadId||'thread'
     permissions=params.config.permissions[params.permissions].filesystem
     if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
-    send({id,result:{thread:{id:threadId},cwd:process.cwd(),modelProvider:params.modelProvider,
+    send({id,result:{thread:{id:threadId,forkedFromId:method==='thread/fork'?'legacy':null},cwd:process.cwd(),model:'host-model',modelProvider:params.modelProvider,
       approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:params.permissions},
       sandbox:{type:'workspaceWrite',networkAccess:false}}})
   }
@@ -668,7 +706,7 @@ lines.on('line',line=>{
     const record=item=>send({method:'item/completed',params:{threadId,turnId,item}})
     record({type:'commandExecution',command:'git status',exitCode:1})
     record({type:'agentMessage',phase:'commentary',text:'检查代码中'})
-    const text=resumed?'任务受阻\\n还需权限。':'done '+process.env[tokenKey]
+    const text=resumed?'任务受阻\\n还需权限。':'done'
     record({type:'agentMessage',phase:'final_answer',text})
     send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}})
   }
@@ -677,14 +715,22 @@ lines.on('line',line=>{
     { mode: 0o700 },
   )
   vi.stubEnv('PATH', root + ':' + process.env.PATH)
+  vi.stubEnv('OPENAI_API_KEY', 'paid')
+  vi.stubEnv('CODEX_API_KEY', 'paid')
   const req = agentRequest()
   // Stale grants in project chat must not prevent a Codex task or appear in its prompt.
-  req.settings.skills = [
-    { path: join(ctx.dir, 'chat-only', 'SKILL.md'), projectId: run.projectId, enabled: true },
-  ]
-  req.settings.mcp = [{ name: 'chat-only', projectId: run.projectId, enabled: true, tools: ['read'] }]
+  saveSettings(ctx, {
+    ...defaults,
+    model: 'chat-only',
+    skills: [{ path: join(ctx.dir, 'chat-only', 'SKILL.md'), projectId: run.projectId, enabled: true }],
+    mcp: [{ name: 'chat-only', projectId: run.projectId, enabled: true, tools: ['read'] }],
+  })
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  expect(connected(ctx)).toBe(false)
   const response = await execute(req)
-  expect(response.summary).toBe('done [redacted]')
+  expect(response.summary).toBe('done')
+  expect(req.event).toHaveBeenCalledWith('status', '本机 Codex 已就绪 · host-model')
   expect(response.blocked).toBeFalsy()
   expect(response.diff).toContain('+new file')
   expect(response.diff).toContain('+after')
@@ -699,6 +745,10 @@ lines.on('line',line=>{
     expect(readFileSync(configPath, 'utf8')).toBe(hostConfig)
     expect(JSON.stringify(launch)).not.toContain(key)
     expect(JSON.stringify(launch)).not.toContain('chat-only')
+    expect(launch.args).toEqual(expect.arrayContaining(['--forced-login-method', 'chatgpt']))
+    expect(launch.args.join(' ')).not.toMatch(
+      /openai_chatgpt_plan|model_providers=|env_key|api\.openai\.com/,
+    )
     const permissions: Record<string, string> = launch.permissions
     expect(permissions[dirname(skills[0].path)]).toBe('read')
     expect(permissions[dirname(skills[1].path)]).toBeUndefined()
@@ -717,12 +767,22 @@ lines.on('line',line=>{
   copyFileSync(cli, updated)
   unlinkSync(launcher)
   symlinkSync(updated, launcher)
+  credentials(0)
   const resumed = await execute(req)
   expect(resumed).toMatchObject({ blocked: true, summary: '任务受阻\n还需权限。' })
   expect(resumed.diff).toContain('after')
   const resumedPermissions = launchPermissions()
   expect(resumedPermissions[updated]).toBe('read')
   expect(resumedPermissions[cli]).toBeUndefined()
+  const tree = run.worktree
+  run.threadId = 'legacy'
+  await execute(req)
+  expect(run.threadId).toBe('forked')
+  expect(req.event).toHaveBeenCalledWith('status', expect.stringContaining('旧会话历史'))
+  await execute(req)
+  expect(run.threadId).toBe('forked')
+  expect(run.worktree).toBe(tree)
+  expect(fetch).not.toHaveBeenCalled()
   await expect(discard(ctx, repo, { ...run, worktree: repo.path })).rejects.toThrow(/拒绝/)
   await discard(ctx, repo, run)
   expect(existsSync(run.worktree!)).toBe(false)
@@ -735,9 +795,12 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
   it('uses the installed Codex CLI with a loopback-only Responses fixture', async () => {
     const { createServer } = await import('node:http')
     const { once } = await import('node:events')
+    const { zstdDecompressSync } = await import('node:zlib')
     const home = join(root, 'custom-codex')
     vi.stubEnv('CODEX_HOME', home)
     vi.stubEnv('ACCESS_TOKEN', 'local-only-fixture')
+    vi.stubEnv('MYBRAIN_HTTPS_PROXY', 'http://127.0.0.1:1')
+    vi.stubEnv('no_proxy', '127.0.0.1')
     const hostSkill = join(home, 'skills', 'host-fixture', 'SKILL.md')
     mkdirSync(dirname(hostSkill), { recursive: true })
     writeFileSync(
@@ -777,7 +840,10 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
 })`,
     )
     const configPath = join(home, 'config.toml')
-    const config = TOML.stringify({
+    const hostConfig = {
+      model: 'test',
+      cli_auth_credentials_store: 'file',
+      features: { apps: false },
       sandbox_mode: 'workspace-write',
       approvals_reviewer: 'auto_review',
       shell_environment_policy: { set: { HOST_ONLY: 'host-settings' } },
@@ -790,8 +856,26 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
           required: true,
         },
       },
-    })
-    writeFileSync(configPath, config)
+    }
+    // Only the CLI loads this synthetic ChatGPT session. No MyBrain login.
+    const authPath = join(home, 'auth.json')
+    const account = { chatgpt_plan_type: 'plus', chatgpt_account_id: 'test-local' }
+    const claims = { email: 'test@example.invalid', 'https://api.openai.com/auth': account }
+    const access = 'mock-codex-access'
+    writeFileSync(
+      authPath,
+      JSON.stringify({
+        auth_mode: 'chatgpt',
+        last_refresh: new Date().toISOString(),
+        tokens: {
+          id_token: 'e30.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.mock',
+          account_id: account.chatgpt_account_id,
+          access_token: access,
+          refresh_token: 'mock-refresh',
+        },
+      }),
+      { mode: 0o600 },
+    )
     const projectSkill = join(ctx.dir, 'skills', 'chat-only', 'SKILL.md')
     mkdirSync(dirname(projectSkill), { recursive: true })
     writeFileSync(projectSkill, '---\nname: chat-only\ndescription: chat-only skill\n---\nLocal test.')
@@ -812,8 +896,6 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     run.id = propose(ctx, run.issueId, run.repoId, run.goal, run.acceptance, plan)
     // Keep the real CLI on PATH so the test exercises symlink resolution and
     // the same executable that bubblewrap will launch inside the sandbox.
-    const auth: { readonly api: string } = await import('../server/agent-auth.ts')
-    const endpoint = vi.spyOn(auth, 'api', 'get')
     writeFileSync(join(ctx.dir, 'private.txt'), 'private fixture')
     const pnpm = join(dirname(process.execPath), 'pnpm')
     const cmd = [
@@ -821,6 +903,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       'test -z "${HOST_ONLY+x}"',
       '! env | grep -q "^MYBRAIN_CODEX_TOKEN_"',
       'test ! -r "' + configPath + '"',
+      'test ! -r "' + authPath + '"',
       'test ! -r "' + projectSkill + '"',
       'grep -Fq "Host instruction." "' + hostSkill + '"',
       'grep -Fq "Linked instruction." "' + join(originalSkill, 'SKILL.md') + '"',
@@ -838,13 +921,30 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     ].join(' && ')
     const calls: { auth: string | undefined; body: Record<string, unknown> }[] = []
     const http = createServer(async (req, res) => {
-      if (req.url !== '/v1/responses') {
+      if (req.url?.startsWith('/backend-api/wham/accounts/check')) {
+        const workspace = {
+          account_id: account.chatgpt_account_id,
+          plan_type: account.chatgpt_plan_type,
+          workspace_backend_origin: 'https://127.0.0.1',
+          account_routing_override: 'NO_CONSTRAINT',
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            accounts: { [workspace.account_id]: { account: workspace } },
+            account_ordering: [workspace.account_id],
+          }),
+        )
+        return
+      }
+      if (req.url !== '/v1/responses' || req.method !== 'POST') {
         res.writeHead(404).end()
         return
       }
-      let json = ''
-      for await (const bytes of req) json += bytes.toString()
-      calls.push({ auth: req.headers.authorization, body: JSON.parse(json) })
+      const chunks: Buffer[] = []
+      for await (const bytes of req) chunks.push(bytes)
+      const buf = Buffer.concat(chunks)
+      const json = req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(buf) : buf
+      calls.push({ auth: req.headers.authorization, body: JSON.parse(json.toString()) })
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const n = calls.length
       const mcp = n % 3 === 1
@@ -899,17 +999,29 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       for (const item of events)
         res.write('event: ' + item.type + '\ndata: ' + JSON.stringify(item) + '\n\n')
       res.end()
-    }).listen(0, '127.0.0.1')
+    })
+    // Request HTTP/SSE fallback for the local fixture.
+    http.on('upgrade', (_req, socket) =>
+      socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n'),
+    )
+    http.listen(0, '127.0.0.1')
     await once(http, 'listening')
     try {
       const addr = http.address()
       if (!addr || typeof addr === 'string') throw Error()
-      const url = `http://127.0.0.1:${addr.port}/v1`
-      endpoint.mockReturnValue(url)
-      expect(auth.api).toBe(url)
+      const url = `http://127.0.0.1:${addr.port}`
+      const config = TOML.stringify({
+        ...hostConfig,
+        openai_base_url: url + '/v1',
+        chatgpt_base_url: url + '/backend-api',
+      })
+      writeFileSync(configPath, config)
       const req = agentRequest()
       req.approve = vi.fn(async () => false)
-      req.settings.skills = [{ path: projectSkill, projectId: run.projectId, enabled: true }]
+      saveSettings(ctx, {
+        ...defaults,
+        skills: [{ path: projectSkill, projectId: run.projectId, enabled: true }],
+      })
       req.signal = AbortSignal.timeout(20_000)
       const response = await execute(req)
       expect(response.summary).toBe('local fixture')
@@ -923,17 +1035,8 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect(req.event).toHaveBeenCalledWith('command', expect.stringContaining('退出码 0'))
       expect(response.diff).toContain('+before')
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('before')
-      expect(calls[0].auth).toBe('Bearer ' + key)
-      expect(calls[0].body).toMatchObject({ store: false, stream: true })
-      for (const type of [
-        'tool_search',
-        'code_interpreter',
-        'image_generation',
-        'file_search',
-        'computer_use',
-        'programmatic_tool_calling',
-      ])
-        expect(calls[0].body.tools).not.toContainEqual(expect.objectContaining({ type }))
+      expect(calls[0].auth).toBe('Bearer ' + access)
+      expect(calls[0].body).toMatchObject({ model: 'test', stream: true })
       expect(body).toContain(plan!.compareSha)
       expect(body).not.toContain('do-not-forward')
       const threadId = run.threadId
@@ -950,28 +1053,35 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       const legacy = join(ctx.dir, 'codex', run.id, 'sessions', rollout!)
       mkdirSync(dirname(legacy), { recursive: true })
       renameSync(join(old, 'sessions', rollout!), legacy)
-      const original = readFileSync(legacy, 'utf8')
+      // Codex records the provider both on the session and in applied turn settings.
+      const original = readFileSync(legacy, 'utf8').replace(
+        /"(model_provider(?:_id)?)":"openai"/g,
+        '"$1":"openai_chatgpt_plan"',
+      )
+      expect(original).toContain('"model_provider":"openai_chatgpt_plan"')
+      writeFileSync(legacy, original)
       mkdirSync(dirname(hostSkill), { recursive: true })
-      for (const file of [configPath, hostSkill, server])
+      for (const file of [configPath, authPath, hostSkill, server])
         copyFileSync(join(old, relative(home, file)), file)
 
+      req.signal = AbortSignal.timeout(20_000)
       expect((await execute(req)).summary).toBe('local fixture')
-      expect(run.threadId).toBe(threadId)
+      expect(run.threadId).not.toBe(threadId)
+      const fork = run.threadId!
       const migrated = join(home, 'sessions', rollout!)
-      const resumed = readFileSync(migrated, 'utf8')
-      expect(resumed.startsWith(original)).toBe(true)
-      expect(resumed.length).toBeGreaterThan(original.length)
+      expect(readFileSync(migrated, 'utf8')).toBe(original)
+      expect(JSON.stringify(calls[3].body.input)).toContain('local fixture')
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebefore')
+      req.signal = AbortSignal.timeout(20_000)
       expect((await execute(req)).summary).toBe('local fixture')
-      expect(run.threadId).toBe(threadId)
-      expect(readFileSync(migrated, 'utf8').startsWith(resumed)).toBe(true)
+      expect(run.threadId).toBe(fork)
+      expect(calls.every((call) => call.auth === 'Bearer ' + access)).toBe(true)
       expect(readFileSync(legacy, 'utf8')).toBe(original)
       expect(readFileSync(configPath, 'utf8')).toBe(config)
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebeforebefore')
       expect(req.approve).not.toHaveBeenCalled()
       await discard(ctx, repo, run)
     } finally {
-      endpoint.mockRestore()
       http.closeAllConnections()
       http.close()
     }

@@ -1,5 +1,4 @@
 import { execFile, spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
 import { access, constants, mkdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
@@ -8,13 +7,13 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import TOML from '@iarna/toml'
 import { openaiProxyEnv } from './openai-fetch.ts'
-import { api } from './agent-auth.ts'
 import { all, privateDir } from './db.ts'
 import { codexHome, hostMcpEnv, migrateThread } from './codex-home.ts'
 import type { AgentRequest } from './contracts.ts'
 import { taskText } from './record-title.ts'
 
-const provider = 'openai_chatgpt_plan'
+const provider = 'openai'
+const legacyProvider = 'openai_chatgpt_plan'
 const timeout = 45 * 60 * 1000
 const execFileAsync = promisify(execFile)
 
@@ -33,7 +32,7 @@ async function findExecutable(name: string, path: string) {
 }
 
 type GitView = { env: Record<string, string>; info: string }
-async function profile(request: AgentRequest, tree: string, model: string, git?: GitView) {
+async function profile(request: AgentRequest, tree: string, git?: GitView) {
   // Linux re-execs the native CLI inside the sandbox. Pin the same resolved
   // file for both launches, and resolve again on resume after CLI updates.
   const executable = await findExecutable('codex', process.env.PATH ?? '')
@@ -55,26 +54,13 @@ async function profile(request: AgentRequest, tree: string, model: string, git?:
   // Only the command sandbox gets a private, writable HOME. Codex itself
   // loads the worker account's skills, MCP servers and persistent threads.
   const scratch = privateDir(join(request.ctx.dir, 'scratch', request.run.id))
-  // A host MCP can legitimately refer to ACCESS_TOKEN. Use a private key
-  // for this process so that it never receives the subscription token.
-  const tokenKey = 'MYBRAIN_CODEX_TOKEN_' + randomBytes(16).toString('hex')
   // Codex merges tables across configuration layers. Isolate the profile
   // and filter out unrelated variables from the host's shell 'set' table.
   const profileId = 'mybrain-' + request.run.id
   const shellEnv = { PATH: shellPath, HOME: scratch, TMPDIR: scratch, LANG: 'C.UTF-8', ...git?.env }
   const config = {
-    model,
+    // Let the built-in provider use Codex's own login and model configuration.
     model_provider: provider,
-    model_providers: {
-      [provider]: {
-        name: 'ChatGPT plan',
-        base_url: api,
-        env_key: tokenKey,
-        wire_api: 'responses',
-        requires_openai_auth: false,
-        supports_websockets: false,
-      },
-    },
     default_permissions: profileId,
     approval_policy: 'on-request',
     approvals_reviewer: 'user',
@@ -82,7 +68,7 @@ async function profile(request: AgentRequest, tree: string, model: string, git?:
     projects: { [tree]: { trust_level: 'untrusted' } },
     'features.hooks': false,
     notify: [],
-    // Never inherit the SIWC OAuth environment, developer shell or SSH agent.
+    // Never inherit the host environment, developer shell or SSH agent.
     shell_environment_policy: {
       inherit: 'none',
       ignore_default_excludes: false,
@@ -116,7 +102,7 @@ async function profile(request: AgentRequest, tree: string, model: string, git?:
     '-c',
     key + '=' + TOML.stringify.value(value),
   ])
-  return { home, args, executable, tokenKey, profileId, permissions: config.permissions[profileId] }
+  return { home, args, executable, profileId, permissions: config.permissions[profileId] }
 }
 
 // Use Codex's own discovery (including plugins and disabled skills). Keep
@@ -231,14 +217,8 @@ export function runMaterials(req: AgentRequest) {
   })
 }
 
-export async function codexTurn(
-  req: AgentRequest,
-  tree: string,
-  token: string,
-  model: string,
-  git?: GitView,
-) {
-  const { home, args, executable, tokenKey, profileId, permissions } = await profile(req, tree, model, git)
+export async function codexTurn(req: AgentRequest, tree: string, git?: GitView) {
+  const { home, args, executable, profileId, permissions } = await profile(req, tree, git)
   req.signal.throwIfAborted()
   const env = { HOME: homedir(), CODEX_HOME: home, PATH: process.env.PATH, LANG: 'C.UTF-8' }
   // Starting app-server alone doesn't exercise the Linux command sandbox.
@@ -279,20 +259,17 @@ export async function codexTurn(
   if (req.run.threadId && (await migrateThread(req.ctx, req.run, tree, home)))
     req.event('status', '已将原任务的 Codex 会话复制到宿主，保留原始记录。')
   req.signal.throwIfAborted()
-  const child = spawn(executable, ['app-server', '--listen', 'stdio://', ...args], {
+  const launch = ['app-server', '--listen', 'stdio://', '--forced-login-method', 'chatgpt', ...args]
+  const child = spawn(executable, launch, {
     cwd: tree,
-    env: {
-      ...mcpEnv,
-      ...openaiProxyEnv(),
-      ...env,
-      [tokenKey]: token,
-    },
+    env: { ...mcpEnv, ...openaiProxyEnv(), ...env },
     stdio: ['pipe', 'pipe', 'ignore'],
     detached: true,
   })
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   let threadId = req.run.threadId,
+    forkLegacy = false,
     turnId = '',
     result = '',
     startupError = ''
@@ -311,7 +288,6 @@ export async function codexTurn(
     child.stdin.end()
   }
   signal.addEventListener('abort', abort, { once: true })
-  const clean = (text: string) => text.replaceAll(token, '[redacted]')
   send({
     id: 1,
     method: 'initialize',
@@ -324,7 +300,7 @@ export async function codexTurn(
     for await (const line of lines) {
       signal.throwIfAborted()
       // Only persist selected events. Never record raw RPC data or stderr.
-      const packet = JSON.parse(clean(line)) as Rpc
+      const packet = JSON.parse(line) as Rpc
       const { id, method, result: reply, error } = packet
       const p = packet.params ?? {}
       if (error) throw new Error('Codex 请求失败 (' + error.code + ') ' + error.message.slice(0, 500))
@@ -337,16 +313,35 @@ export async function codexTurn(
         )
       } else if (id === 1) {
         send({ method: 'initialized' })
+        send({ id: 'account', method: 'account/read', params: { refreshToken: false } })
+      } else if (id === 'account') {
+        if (reply?.requiresOpenaiAuth !== true || reply.account?.type !== 'chatgpt')
+          throw new Error('请用 Worker 的系统账号运行 codex login 并选择 ChatGPT 登录，再继续任务。')
+        if (threadId) {
+          send({ id: 'history', method: 'thread/read', params: { threadId, includeTurns: false } })
+          continue
+        }
+        send({ id: 5, method: 'skills/list', params: { cwds: [tree] } })
+      } else if (id === 'history') {
+        // Codex cannot resume a thread under a different provider. Copy its
+        // history once, without re-enabling the old subscription provider.
+        const thread = reply?.thread
+        if (
+          thread?.id !== threadId ||
+          thread.cwd !== tree ||
+          ![provider, legacyProvider].includes(thread.modelProvider)
+        )
+          throw new Error('Codex 会话与任务工作树或模型提供方不匹配，已停止执行。')
+        forkLegacy = thread.modelProvider === legacyProvider
         send({ id: 5, method: 'skills/list', params: { cwds: [tree] } })
       } else if (id === 5) {
         const filesystem = { ...skillReads(reply, tree), ...permissions.filesystem }
         send({
           id: 2,
-          method: threadId ? 'thread/resume' : 'thread/start',
+          method: forkLegacy ? 'thread/fork' : threadId ? 'thread/resume' : 'thread/start',
           params: {
             ...(threadId && { threadId, excludeTurns: true }),
             cwd: tree,
-            model,
             modelProvider: provider,
             runtimeWorkspaceRoots: [tree],
             permissions: profileId,
@@ -364,7 +359,9 @@ export async function codexTurn(
         if (
           typeof nextId !== 'string' ||
           !nextId ||
-          (threadId && nextId !== threadId) ||
+          (forkLegacy
+            ? nextId === threadId || reply?.thread?.forkedFromId !== threadId
+            : threadId && nextId !== threadId) ||
           reply?.cwd !== tree ||
           reply.modelProvider !== provider ||
           reply.approvalsReviewer !== 'user' ||
@@ -373,10 +370,11 @@ export async function codexTurn(
           reply.sandbox?.type !== 'workspaceWrite' ||
           reply.sandbox.networkAccess !== false
         )
-          throw new Error('Codex 未应用指定订阅或隔离策略，已停止执行。请检查版本及配置。')
+          throw new Error('Codex 未应用本机登录、指定会话或隔离策略，已停止执行。请检查版本及配置。')
+        if (forkLegacy) req.event('status', '已沿用旧会话历史创建本机 Codex 会话，保留原工作树和原会话。')
         threadId = nextId
         req.progress({ threadId: nextId })
-        req.event('status', 'Codex 已就绪 · ' + model)
+        req.event('status', '本机 Codex 已就绪 · ' + reply.model)
         send({
           id: 3,
           method: 'turn/start',

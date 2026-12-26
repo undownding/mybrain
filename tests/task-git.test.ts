@@ -11,7 +11,6 @@ import { prepareTaskTree } from '../server/task-git.ts'
 import { fetchCommits, remoteHeads } from '../server/task-remote.ts'
 import { runNext } from '../server/tasks.ts'
 
-vi.mock('../server/agent.ts', () => ({ connected: () => true }))
 vi.mock('../server/task-remote.ts', () => ({ remoteHeads: vi.fn(), fetchCommits: vi.fn() }))
 
 let ctx: Space, root: string, repo: string, stable: string, main: string
@@ -79,6 +78,7 @@ it('预览固定分支与 PR，确认后才获取缺失对象，并从指定基�
   })
   const refs = { baseRef: 'release/v1', compareRef: 'pr/42' }
   const { card } = await ask('dispatch_task', { ...task, ...refs })
+  expect(card.detail).toContain('本机 Codex 的登录账号')
   for (const value of [refs.baseRef, stable, refs.compareRef, pr]) expect(card.detail).toContain(value)
   expect(remoteHeads).toHaveBeenCalledWith(expect.objectContaining({ path: repo }), ['refs/pull/42/head'])
   expect(run()).toBeUndefined()
@@ -141,6 +141,7 @@ it('在原待验收任务上纠正基线，后续继续保留工作树、线程�
   const { tree, resume } = await oldReview()
   vi.mocked(remoteHeads).mockResolvedValue({ 'refs/heads/fix': stable })
   const { card } = await ask('run_action', { ...resume, baseRef: 'origin/fix', compareRef: 'main' })
+  expect(card.detail).toContain('本机 Codex 的登录账号')
   expect(card.detail).toContain(main)
   expect(card.detail).toContain(stable)
   await confirm(card)

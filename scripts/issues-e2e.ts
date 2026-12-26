@@ -1,6 +1,6 @@
 // Real browser and loopback server, disposable database, synthetic files only.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser, type Page } from 'playwright'
@@ -177,19 +177,8 @@ try {
     ])
     await git(repo, ['branch', 'topic'])
     const sha = (await git(repo, ['rev-parse', 'HEAD'])).trim()
-    writeFileSync(
-      join(home, 'work/credentials/siwc.json'),
-      JSON.stringify({
-        clientId: 'fixture',
-        sub: 'test',
-        tokens: {
-          access: 'test',
-          refresh: 'test',
-          expires: Date.now() + 60000,
-          scopes: ['chatgpt.tokens.use.direct'],
-        },
-      }),
-    )
+    // Manual dispatch and resume must work with MyBrain's ChatGPT connection off.
+    assert.equal((await snapshot()).connected, false)
     await page.request.post(origin + '/api/work/repos', {
       headers: { origin },
       data: { projectId, slug: '', path: repo },
@@ -210,10 +199,12 @@ try {
     await dialog.getByText('基线 · topic · ' + sha).waitFor()
     await dialog.getByRole('heading', { name: taskTitle }).waitFor()
     assert.equal((await snapshot()).runs.find((run) => run.issueId === issue.id)?.title, taskTitle)
+    await dialog.getByText(/通过 ChatGPT 登录 Codex/).waitFor()
     await dialog.getByText(/主机.*Codex.*Skills 和 MCP/).waitFor()
     await capture(page, 'dispatch-' + tag)
     await button(page, '确认执行').click()
     await button(page, '中断').click()
+    await dialog.getByText(/Codex 当前的 ChatGPT 账号和模型配置/).waitFor()
     await dialog.getByText('调整任务基线或对照').click()
     await dialog.getByLabel('任务基线').fill('main')
     await dialog.getByLabel('只读对照').fill('topic')

@@ -4,7 +4,7 @@ Web 固定监听 `127.0.0.1:4317`。同机 Caddy 可以在 HTTPS 入口接收内
 
 ## 1. 安装与首次启动
 
-普通用户需要 Linux、Node.js 26、pnpm 12 和 systemd 用户管理器。要执行任务需安装 Git 和 Codex CLI。要通过 GitHub CLI 查 PR，服务账号需已登录 `gh`。在项目根目录准备依赖并构建。
+普通用户需要 Linux、Node.js 26、pnpm 12 和 systemd 用户管理器。要执行任务需安装 Git 和 Codex CLI，并以 Worker 的系统账号运行 `codex login` 选择 ChatGPT 登录。用 `codex login status` 核对登录方式。要通过 GitHub CLI 查 PR，服务账号需已登录 `gh`。在项目根目录准备依赖并构建。
 
 ```bash
 npm install --global pm2@7.1.4
@@ -49,7 +49,7 @@ sudo ./scripts/configure-caddy.sh
 - 正式执行会备份并更新 `/etc/caddy/Caddyfile` 内的 MyBrain 站点，保留其他站点和 import。配置冲突时停止，重载命令失败时恢复原文件。可用 `--config FILE` 指定路径，或用 `--no-reload` 仅落盘。重新执行同一配置不会重复添加站点。
 - Caddy 申请与续签证书时会在 DNS 服务商临时创建验证 TXT 记录。脚本本身不配置 DNS 路由、hosts 或 Tunnel。DNS-01 不要求公网访问工作台。局域网可以把站点名解析到 Caddy 主机的局域网 IP，保留公网的 `_acme-challenge` 验证记录。配置使用公共解析器，等待 30 秒后交由证书机构验证，关闭 Caddy 的本地传播预检。若 DNS 传播较慢，需调整等待时间。参阅 [DNS-01 原理](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge)和 [Caddy TLS 配置](https://caddyserver.com/docs/caddyfile/directives/tls)。
 - 同机 Tunnel 可选 HTTP 上游 `http://127.0.0.1:4317`，需保留外部域名的 Host 与浏览器的 HTTPS Origin。请勿将回环端口直接暴露到公网。内网经 Caddy 访问时使用 `https://你的域名`，默认端口 443。
-- 设置 `MYBRAIN_PASSKEY_RP_ID` 后，只有指定的 HTTPS 入口能创建和使用 Passkey。本机登录页会提供跳转链接，原有密钥不会迁移或删除。在新域名首次登录时运行 `pnpm pair` 获取配对码，再进入「设置 → 登录与安全」登记新密钥。本机仍可用配对码登录，ChatGPT 订阅授权仍从服务主机上的 [localhost](http://localhost:4317/#settings/connection) 发起。
+- 设置 `MYBRAIN_PASSKEY_RP_ID` 后，只有指定的 HTTPS 入口能创建和使用 Passkey。本机登录页会提供跳转链接，原有密钥不会迁移或删除。在新域名首次登录时运行 `pnpm pair` 获取配对码，再进入「设置 → 登录与安全」登记新密钥。本机仍可用配对码登录，白龙的 ChatGPT 订阅授权仍从服务主机上的 [localhost](http://localhost:4317/#settings/connection) 发起。
 
 ## 3. 维护
 

@@ -68,7 +68,7 @@ function runSnapshot(c: OpContext, id: string) {
   return { r, approval, repo, issue, projectName, files, git }
 }
 const actions = ['confirm', 'continue', 'stop', 'accept', 'discard', 'allow', 'deny'] as const
-const codexNotice = '会话保存在宿主 Codex，任务使用宿主配置的 Skills 和 MCP。'
+const codexNotice = '任务使用本机 Codex 的登录账号、模型、Skills 和 MCP，会话保存在本机 Codex。'
 const verbs = {
   confirm: '启动任务',
   continue: '继续执行',

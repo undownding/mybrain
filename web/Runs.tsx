@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, ChevronRight, FileDiff, FileText, ListChecks, ScrollText } from 'lucide-react'
+import { ChevronRight, FileDiff, FileText, ListChecks, ScrollText } from 'lucide-react'
 import type { Run, RunEvent, TaskGit } from '../server/contracts'
 import { MarkdownReply } from './ChatReply'
 import { GitFields, gitSelection } from './GitFields'
@@ -269,7 +269,7 @@ type View = 'result' | 'diff' | 'log'
 export function RunModal({ id }: { id: string }) {
   const selection = useRef<HTMLFormElement>(null)
   const contents = useRef<HTMLDivElement>(null)
-  const { data, refresh, notify, express, open } = useUI()
+  const { data, refresh, notify, express } = useUI()
   const [result, set] = useState<Detail>()
   const [error, setError] = useState('')
   const [busy, work] = useState(false)
@@ -460,18 +460,12 @@ export function RunModal({ id }: { id: string }) {
             </div>
             {!proposed && <ContextInfo result={result} repo={repo?.path} expanded={live} />}
             {proposed && (
-              <>
-                <div className="evidence">
-                  任务使用工作台的 ChatGPT 订阅和独立工作树。沙箱命令默认禁止联网，不会自动合并或推送。
-                  <p>会话保存在主机的 Codex 目录中。任务可使用主机上为 Codex 配置的 Skills 和 MCP。</p>
-                </div>
-                {!data.connected && (
-                  <a className="textBtn" href="#settings" onClick={() => open(null)}>
-                    请先连接 ChatGPT 订阅
-                    <ArrowRight />
-                  </a>
-                )}
-              </>
+              <div className="evidence">
+                请用运行 Worker 的系统账号在主机上通过 ChatGPT 登录 Codex。任务使用该 ChatGPT 账号的额度和
+                Codex 的模型配置。
+                <p>会话保存在主机的 Codex 目录中。任务可使用主机上为 Codex 配置的 Skills 和 MCP。</p>
+                <p>任务在独立工作树中执行。沙箱命令默认禁止联网，不会自动合并或推送。</p>
+              </div>
             )}
             {resumable && (!review || editing) && (
               <form className="form" ref={selection} onSubmit={(e) => e.preventDefault()}>
@@ -485,7 +479,9 @@ export function RunModal({ id }: { id: string }) {
                   onChange={(e) => type(e.target.value)}
                 />
                 <GitFields resume />
-                <small>继续执行会使用主机上的 Codex 配置。请勿同时在其他客户端继续同一会话。</small>
+                <small>
+                  继续执行会使用主机上 Codex 当前的 ChatGPT 账号和模型配置。请勿在其他客户端同时继续此会话。
+                </small>
               </form>
             )}
           </div>
@@ -496,7 +492,7 @@ export function RunModal({ id }: { id: string }) {
           {review && !editing && <small>接受会保留工作树，原仓库需自行合并。</small>}
           <div className="formActions">
             {(proposed || resumable) && !editing && btn('discard', '放弃')}
-            {proposed && data.connected && btn('confirm', '确认执行', true)}
+            {proposed && btn('confirm', '确认执行', true)}
             {live && btn('stop', '中断')}
             {editing && (
               <button

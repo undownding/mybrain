@@ -221,7 +221,6 @@ it('keeps a separate run title across list, detail and follow-ups without duplic
   expect((await post(path, { ...input, title: '不能\n换行' })).statusCode).toBe(400)
   const { id } = (await post(path, input)).json()
   expect((await snapshot()).runs.find((r) => r.id === id)).toMatchObject(input)
-  vi.mocked(connected).mockReturnValue(true)
   expect((await act(id, 'confirm')).statusCode).toBe(200)
   expect((await act(id, 'stop')).statusCode).toBe(200)
   const followup = '记得验证深色模式'
@@ -234,13 +233,12 @@ it('keeps a separate run title across list, detail and follow-ups without duplic
   expect(taskText({ title: recordTitle(legacy), goal: continued })).toBe(continued)
 })
 
-it('separates initial approval, one-use tool approvals and final acceptance', async () => {
+it('requires confirmation, one-use tool approvals and acceptance even without a MyBrain ChatGPT connection', async () => {
   const id = await proposal()
   expect(details(ctx, id).run.status).toBe('proposed')
   expect(await runNext(ctx)).toBe(false)
-  expect((await act(id, 'confirm')).statusCode).toBe(400)
+  expect((await snapshot()).connected).toBe(false)
   expect(execute).not.toHaveBeenCalled()
-  vi.mocked(connected).mockReturnValue(true)
   expect((await act(id, 'confirm')).statusCode).toBe(200)
   expect((await act(id, 'confirm')).statusCode).toBe(409)
   vi.mocked(execute).mockImplementationOnce(async (req) => {
@@ -273,9 +271,8 @@ it('separates initial approval, one-use tool approvals and final acceptance', as
   expect((await snapshot()).issues[0].status).toBe('done')
 })
 
-it('受阻任务保留部分成果并等待手动继续，只有恢复完成后才能验收', async () => {
+it('未连接工作台 ChatGPT 时也可手动继续受阻任务，只有恢复完成后才能验收', async () => {
   const id = await proposal()
-  vi.mocked(connected).mockReturnValue(true)
   const saved = { threadId: 'saved-thread', worktree: '/mock/tree' }
   const partial = { summary: '任务受阻\n无法完成剩余验证。', diff: '+partial' }
   vi.mocked(execute).mockImplementationOnce(async (req) => {
@@ -300,7 +297,6 @@ it('受阻任务保留部分成果并等待手动继续，只有恢复完成后�
 
 it('interrupts in-flight jobs and waits for the runner to exit before continuation', async () => {
   const id = await proposal()
-  vi.mocked(connected).mockReturnValue(true)
   vi.mocked(execute).mockImplementationOnce(async (req) => {
     await new Promise<void>((resolve) =>
       req.signal.addEventListener('abort', () => resolve(), { once: true }),
@@ -324,7 +320,6 @@ it('interrupts in-flight jobs and waits for the runner to exit before continuati
 
 it('recovers a crashed approval without replaying the command or keeping an authorization alive', async () => {
   const id = await proposal()
-  vi.mocked(connected).mockReturnValue(true)
   await act(id, 'confirm')
   write(ctx, "UPDATE runs SET status='approval',threadId='saved' WHERE id=?", id)
   write(ctx, "INSERT INTO approvals VALUES('prompt',?,'待核对',NULL,?)", id, Date.now())

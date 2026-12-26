@@ -148,7 +148,6 @@ export type AgentRequest = {
   ctx: Space
   repo: Repo
   run: Run
-  settings: Settings
   signal: AbortSignal
   event: (kind: string, text: string) => void
   progress: (patch: { threadId?: string; worktree?: string }) => void
