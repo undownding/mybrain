@@ -10,6 +10,8 @@ import { splitDiff } from './run-diff'
 import { api, url } from './ui'
 import './runs.css'
 
+const networkNotice = '沙箱命令可直接访问外网、局域网和本机服务，无需联网审批。'
+
 const colors: Record<Run['status'], string> = {
   proposed: 'review',
   queued: '',
@@ -551,10 +553,7 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
                 请用运行 Worker 的系统账号在主机上通过 ChatGPT 登录 Codex。任务使用该 ChatGPT 账号的额度和
                 Codex 的模型配置。
                 <p>会话保存在主机的 Codex 目录中。任务可使用主机上为 Codex 配置的 Skills 和 MCP。</p>
-                <p>
-                  任务在独立工作树中执行，不会自动合并或推送。Linux 沙箱默认允许本地回环测试和访问
-                  registry.npmjs.org，限制其他外网访问。
-                </p>
+                <p>任务在独立工作树中执行，不会自动合并或推送。{networkNotice}</p>
               </div>
             )}
             {resumable && (!review || editing) && (
@@ -570,7 +569,8 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
                 />
                 <GitFields resume />
                 <small>
-                  继续执行会使用主机上 Codex 当前的 ChatGPT 账号和模型配置。请勿在其他客户端同时继续此会话。
+                  继续执行会使用主机上 Codex 当前的 ChatGPT 账号和模型配置。{networkNotice}
+                  请勿在其他客户端同时继续此会话。
                 </small>
               </form>
             )}

@@ -862,9 +862,9 @@ const send=msg=>console.log(JSON.stringify(msg))
 const turnId='turn'
 const repo=${JSON.stringify(repo.path)}, tree=process.cwd(), scenario=fs.readFileSync(${JSON.stringify(scenario)},'utf8')
 const projectId=scenario==='assigned'?'user-choice':null, pages=[], assignments=[]
-const managedNetwork=process.platform==='linux' && scenario!=='repair'
+const networkAccess=scenario!=='repair'
 const local={environmentId:'local',cwd:tree,runtimeWorkspaceRoots:[tree]}
-let threadId='thread',resumed=false, permissions, authenticated=false,created=false,named=false,checkedProxy=false
+let threadId='thread',resumed=false, permissions, authenticated=false,created=false,named=false
 lines.on('line',line=>{
   const {id,method,result,params}=JSON.parse(line)
   if(['thread/start','thread/fork','thread/resume','turn/start'].includes(method)){
@@ -913,14 +913,10 @@ lines.on('line',line=>{
     const profile=params.config.permissions[params.permissions]
     permissions=profile.filesystem
     const assert=require('node:assert/strict')
-    assert.equal(process.argv.includes('network_proxy'),managedNetwork)
-    assert.equal(params.developerInstructions.includes('127.0.0.1'),managedNetwork)
-    assert.equal(params.developerInstructions.includes('registry.npmjs.org'),managedNetwork)
-    assert.deepEqual(profile.network,managedNetwork ? {
-      enabled:true,allow_local_binding:true,allow_upstream_proxy:false,
-      domains:{'registry.npmjs.org':'allow'},
-      proxy_url:'http://127.0.0.1:0',socks_url:'http://127.0.0.1:0'
-    } : {enabled:false})
+    assert.equal(process.argv.includes('features.network_proxy=false'),networkAccess)
+    assert.equal(params.developerInstructions.includes('沙箱已允许联网'),networkAccess)
+    assert.deepEqual(profile.network,{enabled:networkAccess})
+    assert.equal(permissions['/etc/resolv.conf'],networkAccess && process.platform==='linux' ? 'read' : undefined)
     if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
     const writableRoots=scenario==='writable-main'?[tree,repo]:scenario==='missing-tree'?[]:[tree]
     send({id,result:{thread:{id:threadId,projectId,cwd:repo,originator:'MyBrain',modelProvider:'openai',
@@ -928,12 +924,7 @@ lines.on('line',line=>{
       cwd:scenario==='wrong-cwd'?tree:repo,runtimeWorkspaceRoots:scenario==='wrong-roots'?[repo]:[tree],
       model:'host-model',modelProvider:params.modelProvider,
       approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:params.permissions},
-      sandbox:{type:'workspaceWrite',writableRoots,networkAccess:scenario==='wrong-network'?!managedNetwork:managedNetwork}}})
-  }
-  if(method==='experimentalFeature/list'){
-    require('node:assert/strict').deepEqual(params,{threadId,names:['network_proxy']})
-    checkedProxy=true
-    send({id,result:{data:[{name:'network_proxy',enabled:scenario!=='no-proxy'}]}})
+      sandbox:{type:'workspaceWrite',writableRoots,networkAccess:scenario==='wrong-network' ? !networkAccess : networkAccess}}})
   }
   if(method==='thread/name/set'){
     if(!created || params.threadId!==threadId || params.name!=='MyBrain · modify')process.exit(11)
@@ -942,14 +933,21 @@ lines.on('line',line=>{
     else send({id,result:{}})
   }
   if(method==='turn/start'){
-    if(created!==named || checkedProxy!==managedNetwork)process.exit(12)
+    if(created!==named)process.exit(12)
     fs.writeFileSync(${JSON.stringify(join(root, 'launch.json'))}, JSON.stringify({
       home:process.env.HOME, codexHome:process.env.CODEX_HOME, args:process.argv.slice(2), input:params.input, permissions, pages, assignments
     }))
     send({id,result:{turn:{id:turnId}}})
+    send({id:54,method:'item/permissions/requestApproval',params:{
+      threadId,turnId,permissions:{network:{enabled:true},fileSystem:{write:[repo]}}
+    }})
+  }
+  if(id===54){
+    require('node:assert/strict').deepEqual(result,{permissions:{},scope:'turn'})
     send({id:55,method:'item/permissions/requestApproval',params:{threadId,turnId,permissions:{network:{enabled:true}}}})
   }
-  if(id===55 && result.permissions.network.enabled){
+  if(id===55){
+    require('node:assert/strict').deepEqual(result,{permissions:{network:{enabled:true}},scope:'turn'})
     send({id:56,method:'mcpServer/elicitation/request',params:{
       threadId,turnId,serverName:'host_fixture',message:'host confirmation',mode:'form',
       requestedSchema:{type:'object',properties:{}}
@@ -990,7 +988,7 @@ lines.on('line',line=>{
   expect(response.blocked).toBeFalsy()
   expect(response.diff).toContain('+new file')
   expect(response.diff).toContain('+after')
-  expect(req.approve).toHaveBeenCalledTimes(2)
+  expect(req.approve).toHaveBeenCalledTimes(1)
   expect(req.approve).toHaveBeenCalledWith(expect.stringContaining('host confirmation'))
   expect(run.threadId).toBe('thread')
   expect(readFileSync(join(repo.path, 'tracked.txt'), 'utf8')).toBe('dirty')
@@ -1066,12 +1064,10 @@ lines.on('line',line=>{
     writeFileSync(scenario, mode)
     await expect(execute(req)).rejects.toThrow(/会话|隔离/)
   }
-  if (process.platform === 'linux') {
-    writeFileSync(scenario, 'no-proxy')
-    await expect(execute(req)).rejects.toThrow('未启用任务网络代理')
-  }
+  expect(req.approve).not.toHaveBeenCalledWith(expect.stringContaining('联网'))
   writeFileSync(scenario, 'repair')
   await execute({ ...req, repair: true })
+  expect(req.approve).toHaveBeenCalledWith(expect.stringContaining('允许本轮沙箱命令联网'))
   expect(fetch).not.toHaveBeenCalled()
   await expect(discard(ctx, repo, { ...run, worktree: repo.path })).rejects.toThrow(/拒绝/)
   await discard(ctx, repo, run)
@@ -1134,7 +1130,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     const hostConfig = {
       model: 'test',
       cli_auth_credentials_store: 'file',
-      features: { apps: false },
+      features: { apps: false, network_proxy: true },
       sandbox_mode: 'workspace-write',
       approvals_reviewer: 'auto_review',
       shell_environment_policy: { set: { HOST_ONLY: 'host-settings' } },
@@ -1220,8 +1216,11 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
         import { createServer } from "node:http"
         import { once } from "node:events"
         import assert from "node:assert/strict"
-        assert.match(process.env.HTTP_PROXY, /^http:\\/\\/127\\.0\\.0\\.1:/)
-        await assert.rejects(fetch("HOST_FIXTURE"), err => err.cause?.code === "ECONNREFUSED")
+        import { accessSync, constants } from "node:fs"
+        accessSync("/etc/resolv.conf", constants.R_OK)
+        assert.equal(process.env.HTTP_PROXY, undefined)
+        const host = await fetch("HOST_FIXTURE/probe")
+        assert.equal(await host.text(), "host reachable")
         const server = createServer((req, res) => res.end("ok"))
         server.listen(0, "127.0.0.1")
         await once(server, "listening")
@@ -1246,6 +1245,10 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
     let repairStart = 0
     const calls: { auth: string | undefined; body: Record<string, unknown> }[] = []
     const http = createServer(async (req, res) => {
+      if (req.url === '/probe') {
+        res.end('host reachable')
+        return
+      }
       if (req.url?.startsWith('/backend-api/wham/accounts/check')) {
         const workspace = {
           account_id: account.chatgpt_account_id,
