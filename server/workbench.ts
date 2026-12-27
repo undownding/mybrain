@@ -128,6 +128,10 @@ function importPersonal(ctx: Space, root: string) {
     else db.exec('INSERT INTO main.' + table + ' SELECT * FROM legacy.' + table)
   }
   backfillRunTitles(ctx)
+  // Import delivery receipts, never another workbench's push authorization.
+  if (has('run_delivery'))
+    db.exec(`INSERT INTO main.run_delivery(runId,delivery,slug,path,prUrl)
+      SELECT runId,'local',slug,path,prUrl FROM legacy.run_delivery`)
   db.exec(`UPDATE runs SET status='interrupted' WHERE status IN ('running','queued','approval') AND id IN (SELECT id FROM legacy.runs);
     INSERT INTO events(runId,kind,text,createdAt) SELECT runId,kind,text,createdAt FROM legacy.events ORDER BY id`)
   for (const table of ['pulls', 'forgotten', 'push_devices', 'push_items']) {

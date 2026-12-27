@@ -101,7 +101,7 @@ export function snapshot(ctx: Space): AppData {
     ),
     runs: all(
       ctx,
-      "SELECT id,issueId,projectId,repoId,title,goal,acceptance,status,threadId,worktree,'' diff,substr(summary,1,400) summary,createdAt,updatedAt FROM runs ORDER BY updatedAt DESC",
+      "SELECT r.id,issueId,projectId,repoId,title,goal,acceptance,status,threadId,worktree,'' diff,substr(summary,1,400) summary,createdAt,updatedAt,d.delivery,d.prUrl FROM runs r LEFT JOIN run_delivery d ON d.runId=r.id ORDER BY updatedAt DESC",
     ),
     settings: cfg,
     connected: connected(ctx),
@@ -508,6 +508,7 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
       title: runTitle.optional(),
       goal: z.string().trim().min(1).max(10000),
       acceptance: title,
+      delivery: z.enum(['pr', 'local']).optional(),
       ...taskRefs,
     }),
     async (ctx, v) => {
@@ -515,7 +516,7 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
       if (lookup<Issue>(ctx, 'issues', v.issueId).projectId !== repo.projectId || !repo.path)
         fail('请选择本项目的本地仓库')
       const plan = await previewGit(ctx, repo, v)
-      return { id: propose(ctx, v.issueId, v.repoId, v.goal, v.acceptance, plan, v.title) }
+      return { id: propose(ctx, v.issueId, v.repoId, v.goal, v.acceptance, plan, v.title, v.delivery) }
     },
   )
   const gitSelection = z.object({ id, ...taskRefs })
@@ -538,6 +539,7 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
       followup: z.string().max(5000).optional(),
       handoff: followups.cardSchema.optional(),
       approvalId: id.optional(),
+      delivery: z.enum(['pr', 'local']).optional(),
       digest: id.optional(),
     }),
     async (ctx, v) => {
@@ -549,14 +551,14 @@ export function registerDomain(app: FastifyInstance, resolve: (r: FastifyRequest
         return tx(ctx, () => {
           verify()
           unchanged(lookup(ctx, 'runs', v.id), version(change.run))
-          act(ctx, v.id, v.action, v.followup)
+          act(ctx, v.id, v.action, v.followup, undefined, v.delivery)
           saveTaskGit(ctx, v.id, change.plan)
         })
       }
       if (v.action === 'discard') return removeRun(ctx, v.id, verify)
       tx(ctx, () => {
         verify()
-        act(ctx, v.id, v.action, v.followup, v.approvalId)
+        act(ctx, v.id, v.action, v.followup, v.approvalId, v.delivery)
       })
     },
   )

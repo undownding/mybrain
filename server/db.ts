@@ -120,6 +120,12 @@ export function openSpace(scope: Scope, root = rootDir): Space {
    baseRef TEXT NOT NULL,baseSha TEXT NOT NULL,compareRef TEXT,compareSha TEXT,switchFrom TEXT,
    pending INTEGER NOT NULL DEFAULT 1
  );
+ CREATE TABLE IF NOT EXISTS run_delivery(
+   runId TEXT PRIMARY KEY REFERENCES runs ON DELETE CASCADE,
+   delivery TEXT NOT NULL CHECK(delivery IN ('pr','local')),
+   slug TEXT NOT NULL,path TEXT NOT NULL,
+   prUrl TEXT,base TEXT,parent TEXT,revision TEXT,delivered INTEGER NOT NULL DEFAULT 0
+ );
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,runId TEXT NOT NULL REFERENCES runs,kind TEXT NOT NULL,text TEXT NOT NULL,createdAt INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,runId TEXT NOT NULL REFERENCES runs,description TEXT NOT NULL,decision INTEGER,createdAt INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,state TEXT NOT NULL,at INTEGER NOT NULL,error TEXT);

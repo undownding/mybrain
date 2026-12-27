@@ -121,6 +121,7 @@ it('补测只能生成待确认的原事项派工卡，核对期间验收完成�
   const [op] = snapshot(ctx).messages.at(-1)!.operations!
   expect(op).toMatchObject({ tool: 'dispatch_task', state: 'pending' })
   expect(op.detail).toContain('原事项')
+  expect(op.detail).toContain('仅本地交付')
   expect(one(ctx, 'SELECT id FROM runs')).toBeUndefined()
   updateIssue(ctx, { id: issueId, status: 'done' })
   expect(visible()).toEqual([])

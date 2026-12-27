@@ -3,6 +3,7 @@ import { ChevronRight, ExternalLink, FileDiff, FileText, ListChecks, ScrollText 
 import type { Run, RunEvent, TaskGit } from '../server/contracts'
 import { MarkdownReply } from './ChatReply'
 import { GitFields, gitSelection } from './GitFields'
+import { TaskDelivery, deliveryOption } from './TaskDelivery'
 import { PullLink } from './IssueReview'
 import { ProjectFilter, RecordSearch } from './RecordFilters'
 import { Empty, ago, date, runStates, useUI, type Popup } from './common'
@@ -28,6 +29,11 @@ function RunState({ status }: { status: Run['status'] }) {
   return <span className={'state ' + colors[status]}>{runStates[status]}</span>
 }
 
+function deliveryLabel(run: Run) {
+  if (run.prUrl) return '已关联 PR #' + run.prUrl.split('/').at(-1)
+  return run.delivery === 'pr' ? '交付 PR' : '仅本地'
+}
+
 export function Runs() {
   const { data, open } = useUI()
   const [project, setProject] = useState('')
@@ -45,7 +51,8 @@ export function Runs() {
     (r) =>
       (!project || project === r.projectId) &&
       (!status || status === r.status) &&
-      (!keyword || [r.title, r.goal, r.summary, r.acceptance].join(' ').toLowerCase().includes(keyword)),
+      (!keyword ||
+        [r.title, r.goal, r.summary, r.acceptance, r.prUrl].join(' ').toLowerCase().includes(keyword)),
   )
   return (
     <div className="stack runPage">
@@ -122,6 +129,7 @@ export function Runs() {
               : r.goal
             const preview = ((['review', 'accepted', 'failed'].includes(r.status) && r.summary) || goal)
               .slice(0, 400)
+              .replace(/^\[(PR #\d+)\]\(https:\/\/github\.com\/[^)]+\)/, '$1')
               .replace(/^#+\s+/, '')
               .replaceAll('**', '')
               .trim()
@@ -135,6 +143,7 @@ export function Runs() {
                       <i className="dot" style={{ background: project?.color }} />
                       {project?.name}
                     </span>
+                    <span>{deliveryLabel(r)}</span>
                     <time title={date(r.updatedAt, true)}>{ago(r.updatedAt)}</time>
                   </span>
                 </span>
@@ -353,6 +362,7 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
   const [error, setError] = useState('')
   const [busy, work] = useState(false)
   const [followup, type] = useState('')
+  const [deliver, choose] = useState<boolean>()
   const [origin, bind] = useState(handoff)
   const expired = origin && !data.followups.some((f) => f.id === origin.id && f.version === origin.version)
   const [view, selectView] = useState<View>()
@@ -414,6 +424,12 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
   const proposed = status === 'proposed'
   const review = status === 'review'
   const resumable = review || status === 'interrupted' || status === 'failed'
+  const selectingDelivery = proposed || (resumable && (!review || editing))
+  const delivery = deliveryOption(
+    repo?.slug,
+    deliver ?? run.delivery === 'pr',
+    ...(proposed ? [run.title, run.goal, run.acceptance] : [followup]),
+  )
   const fullDiff = panel === 'diff' && !editing && (!resumable || review)
   const fileCount = files.filter((f) => f.file).length
   async function act(action: string) {
@@ -431,7 +447,7 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
       let digest: string | undefined
       if (refs?.baseRef || refs?.compareRef) {
         const preview = await api<{ detail: string; digest: string }>('/runs/git-preview', { id, ...refs })
-        if (!confirm(preview.detail + '\n\n确认按以上提交继续执行？')) return
+        if (!confirm(preview.detail + '\n\n' + delivery.hint + '\n\n确认按以上提交继续执行？')) return
         digest = preview.digest
       }
       await api('/runs/action', {
@@ -440,12 +456,15 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
         handoff: origin,
         approvalId: approval?.id,
         followup: action === 'continue' ? followup : undefined,
+        delivery:
+          action === 'confirm' || action === 'continue' ? (delivery.checked ? 'pr' : 'local') : undefined,
         ...refs,
         digest,
       })
       bind(undefined)
       await Promise.all([load(), refresh()])
       type('')
+      choose(undefined)
       setEditing(false)
       selectView(undefined)
       if (action === 'accept') express('celebrate')
@@ -473,9 +492,10 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
         <h3 className="grow" title={run.title}>
           {run.title}
         </h3>
-        {issue && <PullLink issue={issue} />}
+        <PullLink issue={issue} prUrl={run.prUrl} />
       </div>
       <small className="runByline">
+        {!selectingDelivery && deliveryLabel(run) + ' · '}
         {project?.name} · 更新于 {date(run.updatedAt, true)}
       </small>
       {!proposed && (
@@ -553,7 +573,7 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
                 请用运行 Worker 的系统账号在主机上通过 ChatGPT 登录 Codex。任务使用该 ChatGPT 账号的额度和
                 Codex 的模型配置。
                 <p>会话保存在主机的 Codex 目录中。任务可使用主机上为 Codex 配置的 Skills 和 MCP。</p>
-                <p>任务在独立工作树中执行，不会自动合并或推送。{networkNotice}</p>
+                <p>任务在独立工作树中执行。{networkNotice}</p>
               </div>
             )}
             {resumable && (!review || editing) && (
@@ -562,6 +582,7 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
                   className="field"
                   placeholder="补充要求后继续执行…"
                   aria-label="补充要求"
+                  disabled={busy}
                   autoFocus={editing}
                   value={followup}
                   maxLength={5000}
@@ -579,7 +600,8 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
       </div>
       {(live || proposed || resumable) && (
         <div className="runFooter">
-          {review && !editing && <small>接受会保留工作树，原仓库需自行合并。</small>}
+          {selectingDelivery && <TaskDelivery option={delivery} choose={choose} busy={busy} />}
+          {review && !editing && <small>接受会保留工作树，不会自动合并或部署。</small>}
           <div className="formActions">
             {(proposed || resumable) && !editing && btn('discard', '放弃')}
             {proposed && btn('confirm', '确认执行', true)}
@@ -590,6 +612,7 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
                 disabled={busy}
                 onClick={() => {
                   type('')
+                  choose(undefined)
                   setEditing(false)
                 }}
               >

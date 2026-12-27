@@ -4,8 +4,25 @@ import { createServer } from 'node:http'
 import type { AgentRequest } from './contracts.ts'
 import { readPull } from './evidence-github.ts'
 import { invalid } from './ext-policy.ts'
+import { z } from 'zod'
+import { checkText } from './repo-safety.ts'
 
-const tools = [
+const draft = z.strictObject({
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .regex(/^[^\x00-\x1f\x7f]+$/),
+  body: z.string().trim().min(1).max(16000),
+})
+const prepare = {
+  name: 'prepare_pull_request',
+  description:
+    '准备可公开的 PR 标题和正文，本轮成功结束后由工作台交付。不要包含任务原文、私人路径、账号或凭据。',
+  inputSchema: z.toJSONSchema(draft),
+}
+const [read, create] = [
   {
     name: 'get_pull_request',
     description: '查询当前任务绑定仓库中指定 PR 的状态和提交。',
@@ -39,12 +56,22 @@ const tools = [
 // short-lived bearer credential. GitHub credentials stay in the Worker.
 export async function taskPullServer(req: AgentRequest, tree: string, parent: string) {
   if (req.repair || !req.repo.slug) return
+  const tools =
+    req.run.delivery === 'pr' ? [read, prepare] : req.run.delivery === 'local' ? [read] : [read, create]
   const secret = randomUUID()
   const stop = new AbortController()
   const active = new Map<number | string, AbortController>()
   let publishing = false
   async function call(name: string, args: any, signal: AbortSignal) {
     signal.throwIfAborted()
+    if (!tools.some((tool) => tool.name === name)) invalid('本次任务未授权此工具。')
+    if (name === 'prepare_pull_request') {
+      const data = draft.safeParse(args)
+      if (!data.success || !req.preparePull) invalid('请提供面向仓库读者的 PR 标题和正文。')
+      checkText(data.data.title + '\n' + data.data.body)
+      req.preparePull(data.data)
+      return '已记录 PR 草稿。任务结束后由工作台交付和关联，无需再调用发布工具。'
+    }
     if (name === 'get_pull_request') {
       const { number, url, state, head, mergeSha } = await readPull(
         req.ctx,
@@ -131,7 +158,10 @@ export async function taskPullServer(req: AgentRequest, tree: string, parent: st
       tool_timeout_sec: 2100,
       // The tool asks through req.approve after freezing the actual diff.
       // Avoid a second, generic prompt before that preview is available.
-      tools: { create_pull_request: { approval_mode: 'approve' } },
+      tools: {
+        create_pull_request: { approval_mode: 'approve' },
+        prepare_pull_request: { approval_mode: 'approve' },
+      },
     },
     env: { MYBRAIN_PR_BEARER: secret },
     stop,

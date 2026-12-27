@@ -7,14 +7,18 @@ const pullPattern = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)
 
 // Only link explicit GitHub pull URLs. Never turn an issue number or a
 // similarity match into an association or infer that a task was accepted.
-export function issuePull(issue: Issue) {
-  const match = (issue.prUrl || evidenceText(issue)).match(pullPattern)
+function parsePull(text: string) {
+  const match = text.match(pullPattern)
   if (!match || match[1].split('/').some((part) => /^\.+$/.test(part))) return
   return { url: match[0], slug: match[1], number: match[2] }
 }
 
-function pullInfo(data: AppData, issue: Issue) {
-  const linked = issuePull(issue)
+export function issuePull(issue: Issue) {
+  return parsePull(issue.prUrl || evidenceText(issue))
+}
+
+function pullInfo(data: AppData, issue?: Issue, prUrl?: string | null) {
+  const linked = (prUrl && parsePull(prUrl)) || (issue && issuePull(issue))
   if (!linked) return
   const saved = data.pulls.find((p) => p.url.toLowerCase() === linked.url.toLowerCase())
   return { ...linked, saved }
@@ -22,9 +26,17 @@ function pullInfo(data: AppData, issue: Issue) {
 
 const pullStates: Record<string, string> = { merged: '已合并', closed: '已关闭', open: '进行中' }
 
-export function PullLink({ issue, label }: { issue: Issue; label?: string }) {
+export function PullLink({
+  issue,
+  label,
+  prUrl,
+}: {
+  issue?: Issue
+  label?: string
+  prUrl?: string | null
+}) {
   const { data } = useUI()
-  const pr = pullInfo(data, issue)
+  const pr = pullInfo(data, issue, prUrl)
   if (!pr) return null
   const state = pr.saved && pullStates[pr.saved.state]
   return (

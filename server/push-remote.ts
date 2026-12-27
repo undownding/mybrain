@@ -25,8 +25,14 @@ read -r src new ref old
 if read -r extra; then exit 1; fi
 `
 
-export function pushFastForward(repo: Repo, branch: string, before: string, revision: string) {
-  return push(repo, branch, before, revision)
+export function pushFastForward(
+  repo: Repo,
+  branch: string,
+  before: string,
+  revision: string,
+  signal?: AbortSignal,
+) {
+  return push(repo, branch, before, revision, signal)
 }
 
 export function pushNewBranch(repo: Repo, branch: string, revision: string, signal: AbortSignal) {

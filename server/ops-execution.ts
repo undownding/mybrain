@@ -3,6 +3,7 @@ import { one, all, tx, write } from './db.ts'
 import { act, details, propose, removeRun, runTitle } from './tasks.ts'
 import { taskText } from './record-title.ts'
 import { describeGit, previewGit, saveTaskGit, taskRefs } from './task-git.ts'
+import { deliveryMode, type Delivery } from './task-delivery-policy.ts'
 import { insertIssue } from './memos.ts'
 import { duplicateIssue } from './issue-details.ts'
 import { key, offset, project, projectScope, item, version, unchanged } from './ops-guard.ts'
@@ -64,7 +65,7 @@ function materials(c: OpContext, projectId: string, ids: string[]) {
 }
 function runSnapshot(c: OpContext, id: string) {
   const r = item(c, 'runs', id)
-  const { approval, git } = details(c.ctx, r.id)
+  const { approval, git, run } = details(c.ctx, r.id)
   const repo = item(c, 'repos', r.repoId)
   const issue = item(c, 'issues', r.issueId)
   const projectName = project(c, r.projectId).name
@@ -73,9 +74,29 @@ function runSnapshot(c: OpContext, id: string) {
     'SELECT name,f.digest FROM run_materials a JOIN chat_attachments f ON f.id=a.attachmentId AND f.digest=a.digest WHERE runId=? AND share=1 ORDER BY a.rowid',
     id,
   )
-  return { r, approval, repo, issue, projectName, files, git }
+  // Keep snapshots for legacy tasks compatible with their pending cards.
+  return {
+    r,
+    approval,
+    repo,
+    issue,
+    projectName,
+    files,
+    git,
+    delivery: run.delivery ?? undefined,
+    prUrl: run.prUrl ?? undefined,
+  }
 }
 const actions = ['confirm', 'continue', 'stop', 'accept', 'discard', 'allow', 'deny'] as const
+const delivery = z.enum(['pr', 'local']).optional()
+function deliveryNotice(mode: Delivery, slug: string, prUrl?: string) {
+  if (mode === 'local') return '仅本地交付。保留任务工作树，不自动推送或创建 PR，仍需手动验收。'
+  const action = prUrl ? '更新已关联的 PR' : '创建 PR 并关联原事项'
+  return `确认即授权工作台在任务完成后自动提交任务工作树的全部变更，推送到 ${slug} 的独立分支，${action}。推送前不再确认，仍需手动验收，不自动合并或部署。`
+}
+function deliveryLabel(mode: Delivery) {
+  return mode === 'pr' ? '自动交付 PR' : '仅本地交付'
+}
 const codexNotice =
   '任务使用本机 Codex 的登录账号、模型、Skills 和 MCP，会话保存在本机 Codex。沙箱命令可直接访问外网、局域网和本机服务，无需联网审批。'
 const verbs = {
@@ -138,7 +159,7 @@ export const executionTools: OpTool[] = [
   },
   {
     name: 'list_runs',
-    description: '查询执行进度、审批和验收。可按项目、事项和状态筛选。',
+    description: '查询执行进度、交付方式、任务 PR、审批和验收。可按项目、事项和状态筛选。',
     schema: z.object({
       projectId: key.optional(),
       issueId: key.optional(),
@@ -150,7 +171,11 @@ export const executionTools: OpTool[] = [
       return {
         data: all(
           c.ctx,
-          `SELECT id,issueId,projectId,repoId,title,substr(goal,1,240) goal,status,substr(summary,1,360) summary,updatedAt FROM runs WHERE (?='' OR projectId=?) AND (?='' OR issueId=?) AND (?='' OR status=?) ORDER BY updatedAt DESC LIMIT 15 OFFSET ?`,
+          `SELECT r.id,r.issueId,r.projectId,r.repoId,r.title,substr(r.goal,1,240) goal,r.status,
+            substr(r.summary,1,360) summary,r.updatedAt,d.delivery,d.prUrl
+          FROM runs r LEFT JOIN run_delivery d ON d.runId=r.id
+          WHERE (?='' OR r.projectId=?) AND (?='' OR r.issueId=?) AND (?='' OR r.status=?)
+          ORDER BY r.updatedAt DESC LIMIT 15 OFFSET ?`,
           id,
           id,
           a.issueId ?? '',
@@ -164,7 +189,8 @@ export const executionTools: OpTool[] = [
   },
   {
     name: 'get_run',
-    description: '查看 Codex 任务目标、验收要求、结果摘要、事件、待审批内容及变更 diff。按字符偏移分页。',
+    description:
+      '查看 Codex 任务目标、交付方式、任务 PR、验收要求、结果摘要、事件、待审批内容及变更 diff。按字符偏移分页。',
     schema: z.object({
       runId: key,
       diffOffset: z.number().int().nonnegative().optional(),
@@ -172,7 +198,7 @@ export const executionTools: OpTool[] = [
     }),
     prepare(c, a) {
       const r = item(c, 'runs', a.runId)
-      const { approval, events, git } = details(c.ctx, r.id, a.eventAfter)
+      const { approval, events, git, run } = details(c.ctx, r.id, a.eventAfter)
       const n = a.diffOffset ?? 0
       let diff = r.diff
       try {
@@ -188,6 +214,8 @@ export const executionTools: OpTool[] = [
           repoId: r.repoId,
           projectId: r.projectId,
           status: r.status,
+          delivery: run.delivery,
+          prUrl: run.prUrl,
           git,
           title: r.title,
           goal: r.goal.slice(0, 1800),
@@ -207,9 +235,10 @@ export const executionTools: OpTool[] = [
   {
     name: 'dispatch_task',
     description:
-      '拟定 Codex 任务。复用已有 issueId，用 title 概括任务，goal 写完整要求，acceptance 写可测试的验收标准。只附同意共享的文件。指定分支、PR 或移植时必须传 baseRef 和所需的 compareRef，只写在目标里无效。支持 HEAD、本地分支、完整提交号、pr/编号、origin/分支名（后两种实时查询 GitHub）。确认后才获取缺少的提交并派发。',
+      '拟定 Codex 任务。复用已有 issueId，用 title 概括任务，goal 写完整要求，acceptance 写可测试的验收标准。只附同意共享的文件。绑定 GitHub 的任务默认 delivery=pr，确认后授权自动推送独立分支并创建 PR。用户明确禁止发布、只要本地改动或只做复测时传 local。指定分支、PR 或移植时必须传 baseRef 和所需的 compareRef，只写在目标里无效。支持 HEAD、本地分支、完整提交号、pr/编号、origin/分支名（后两种实时查询 GitHub）。确认后才获取缺少的提交并派发。',
     schema: z.object({
       repoId: key,
+      delivery,
       ...taskRefs,
       issueId: key.optional(),
       title: runTitle.optional(),
@@ -220,10 +249,12 @@ export const executionTools: OpTool[] = [
     async prepare(c, a) {
       const snapshot = dispatchContext(c, a)
       const { repo, projectName, issue, files } = snapshot
+      const mode = deliveryMode(repo.slug, [c.text, a.title, a.goal, a.acceptance].join('\n'), a.delivery)
       const git = await previewGit(c.ctx, repo, a)
       return {
-        title: '派给 Codex · ' + projectName,
+        title: '派给 Codex · ' + deliveryLabel(mode) + ' · ' + projectName,
         detail: [
+          deliveryNotice(mode, repo.slug),
           repo.slug + ' · ' + repo.path,
           codexNotice,
           describeGit(git),
@@ -232,7 +263,7 @@ export const executionTools: OpTool[] = [
           '验收\n' + a.acceptance,
           '共享资料 · ' + (files.map((f) => f.name + (f.truncated ? '（截取）' : '')).join('、') || '无'),
         ].join('\n\n'),
-        payload: { a, git, baseline: version(snapshot) },
+        payload: { a: { ...a, delivery: mode }, git, baseline: version(snapshot) },
       }
     },
     apply(c, { a, git, baseline }) {
@@ -248,13 +279,16 @@ export const executionTools: OpTool[] = [
             body: a.title ? a.goal : undefined,
             status: 'inbox',
           })
-        const runId = propose(c.ctx, issueId, repo.id, a.goal, a.acceptance, git, a.title)
+        // A card created before delivery previews never authorized a push.
+        const mode = a.delivery ?? 'local'
+        const runId = propose(c.ctx, issueId, repo.id, a.goal, a.acceptance, git, a.title, mode)
         for (const f of files)
           write(c.ctx, 'INSERT INTO run_materials VALUES(?,?,?)', runId, f.id, f.digest)
-        act(c.ctx, runId, 'confirm')
+        act(c.ctx, runId, 'confirm', '', undefined, mode)
         rememberOrigin(c, runId)
         return {
-          message: '已加入 Codex 队列，原仓库不会自动合并。',
+          message: '已加入 Codex 队列 · ' + deliveryLabel(mode) + '。原仓库不会自动合并。',
+          delivery: mode,
           runId,
           issueId,
           projectId: repo.projectId,
@@ -265,10 +299,11 @@ export const executionTools: OpTool[] = [
   {
     name: 'run_action',
     description:
-      '操作已有执行记录。确认派发、继续、停止、验收、放弃，或批准/拒绝一次具体权限请求。仅 continue 可按派工格式传 baseRef 和 compareRef 重新核对基线或对照。更换基线要求任务工作树干净。仅明确要求验收并整合提交时，accept 传 integration 的 paths 和 message，验收成功后另出整合提交卡。每次都需要用户点击。',
+      '操作已有执行记录。确认派发、继续、停止、验收、放弃，或批准/拒绝一次具体权限请求。仅 confirm 和 continue 可传 delivery，pr 授权自动推送独立分支并创建 PR，local 仅本地交付。省略沿用原方式，旧任务默认本地。仅 continue 可按派工格式传 baseRef 和 compareRef 重新核对基线或对照。更换基线要求任务工作树干净。仅明确要求验收并整合提交时，accept 传 integration 的 paths 和 message，验收成功后另出整合提交卡。每次都需要用户点击。',
     schema: z.object({
       runId: key,
       action: z.enum(actions),
+      delivery,
       integration: commitSelection.optional(),
       followup: z.string().trim().max(5000).optional(),
       approvalId: key.optional(),
@@ -279,6 +314,7 @@ export const executionTools: OpTool[] = [
       a: {
         runId: string
         action: (typeof actions)[number]
+        delivery?: Delivery
         integration?: z.infer<typeof commitSelection>
         approvalId?: string
         followup?: string
@@ -288,6 +324,17 @@ export const executionTools: OpTool[] = [
     ) {
       const snapshot = runSnapshot(c, a.runId)
       const { r, approval, repo, projectName, issue, files } = snapshot
+      const launch = a.action === 'confirm' || a.action === 'continue'
+      if (a.delivery && !launch) invalid('仅确认派发或继续执行时可指定交付方式。')
+      const mode = launch
+        ? deliveryMode(
+            repo.slug,
+            [c.text, ...(a.action === 'confirm' ? [r.title, r.goal, r.acceptance] : []), a.followup].join(
+              '\n',
+            ),
+            a.delivery ?? snapshot.delivery ?? null,
+          )
+        : undefined
       if (
         a.integration &&
         (a.action !== 'accept' || !/验收|接受结果/.test(c.text) || requestedSteps(c.text)[0] !== commit)
@@ -295,8 +342,7 @@ export const executionTools: OpTool[] = [
         invalid('仅在用户明确要求验收并整合提交时预览后续步骤。')
       if ((a.action === 'allow' || a.action === 'deny') && (!approval || approval.id !== a.approvalId))
         invalid('请先查询当前待审批请求。')
-      if (a.followup && !['continue', 'confirm'].includes(a.action))
-        invalid('仅继续执行或确认派发时允许补充要求。')
+      if (a.followup && !launch) invalid('仅继续执行或确认派发时允许补充要求。')
       const allowed: Record<typeof a.action, string[]> = {
         confirm: ['proposed'],
         continue: ['review', 'interrupted', 'failed'],
@@ -317,12 +363,14 @@ export const executionTools: OpTool[] = [
             ? '将完成原事项并保留工作树，不自动合并。'
             : ''
       return {
-        title: verbs[a.action] + ' · ' + projectName,
+        title: verbs[a.action] + ' · ' + (mode ? deliveryLabel(mode) + ' · ' : '') + projectName,
         detail: [
+          mode && deliveryNotice(mode, repo.slug, snapshot.prUrl),
           repo.slug || repo.path,
-          ['confirm', 'continue'].includes(a.action) && codexNotice,
-          ['confirm', 'continue'].includes(a.action) && describeGit(git ?? snapshot.git),
+          launch && codexNotice,
+          launch && describeGit(git ?? snapshot.git),
           '关联事项 · ' + issue.title,
+          snapshot.prUrl && '任务 PR · ' + snapshot.prUrl,
           taskText(r),
           '验收 · ' + r.acceptance,
           files.length ? '资料 · ' + files.map((f) => f.name).join('、') : '',
@@ -335,7 +383,7 @@ export const executionTools: OpTool[] = [
           .filter(Boolean)
           .join('\n'),
         payload: {
-          a,
+          a: { ...a, delivery: mode },
           git,
           baseline: version(snapshot),
           ...(a.integration && { target: await repoTarget(c, { repoId: repo.id }) }),
@@ -345,20 +393,29 @@ export const executionTools: OpTool[] = [
     async apply(c, { a, git, baseline }) {
       const snapshot = runSnapshot(c, a.runId)
       unchanged(snapshot, baseline)
-      const { r } = snapshot
+      const { r, prUrl } = snapshot
+      const launch = a.action === 'confirm' || a.action === 'continue'
+      const mode = launch ? (a.delivery ?? 'local') : undefined
       if (a.action === 'discard') await removeRun(c.ctx, r.id)
       else
         tx(c.ctx, () => {
-          act(c.ctx, r.id, a.action, a.followup, a.approvalId)
-          if (a.action === 'confirm' || a.action === 'continue') rememberOrigin(c, r.id)
+          act(c.ctx, r.id, a.action, a.followup, a.approvalId, mode)
+          if (launch) rememberOrigin(c, r.id)
           saveTaskGit(c.ctx, r.id, git)
         })
       return {
         message:
           a.action === 'accept'
-            ? '已验收并保留任务工作树。尚未整合到绑定仓库、提交、推送或部署。'
-            : '已处理「' + verbs[a.action as (typeof actions)[number]] + '」',
+            ? prUrl
+              ? '已验收并保留任务工作树。关联 PR · ' + prUrl + '。本次验收不会推送、合并或部署。'
+              : '已验收并保留任务工作树。尚未整合到绑定仓库、提交、推送或部署。'
+            : '已处理「' +
+              verbs[a.action as (typeof actions)[number]] +
+              '」' +
+              (mode ? ' · ' + deliveryLabel(mode) : ''),
         runId: r.id,
+        ...(mode && { delivery: mode }),
+        ...(prUrl && { prUrl }),
         status: item(c, 'runs', r.id).status,
       }
     },

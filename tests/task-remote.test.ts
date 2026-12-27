@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ghStatus } from '../server/evidence-github.ts'
-import { fetchCommits, remoteHeads } from '../server/task-remote.ts'
+import { fetchCommits, remoteDefaultBranch, remoteHeads } from '../server/task-remote.ts'
 
 const run = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', async (original) => ({
@@ -92,6 +92,7 @@ it('resolves the exact PR and branch and imports only objects without updating c
     return { stdout }
   })
   expect(await remoteHeads(repo, [pr, branch])).toEqual({ [pr]: base, [branch]: source })
+  expect(await remoteDefaultBranch(repo, signal)).toBe(git(upstream, 'branch', '--show-current'))
   await fetchCommits(repo, [base, source], signal)
   expect(git(repo.path, 'cat-file', '-t', source)).toBe('commit')
   expect(git(repo.path, 'cat-file', '-t', base)).toBe('commit')
@@ -132,6 +133,10 @@ it('refuses other origins, revision expressions, wildcard patterns and unverifie
 
 it('fails closed on a missing or ambiguous result, a linked object store or private diagnostics', async () => {
   const id = 'a'.repeat(40)
+  for (const ref of ['refs/tags/test', 'refs/heads/../main', 'refs/heads/test:main']) {
+    run.mockResolvedValue({ stdout: 'ref: ' + ref + '\tHEAD\n' + id + '\tHEAD\n' })
+    await expect(remoteDefaultBranch(repo, signal)).rejects.toThrow('默认分支')
+  }
   for (const stdout of [
     id + '\trefs/heads/' + branch,
     'bad\t' + branch,

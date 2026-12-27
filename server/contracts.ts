@@ -129,6 +129,8 @@ export type TaskGit = {
 }
 export type Run = {
   id: string
+  delivery?: 'pr' | 'local' | null
+  prUrl?: string | null
   issueId: string
   projectId: string
   repoId: string
@@ -194,6 +196,7 @@ export type FollowupRef = {
 }
 export type AgentRequest = {
   repair?: boolean
+  preparePull?: (draft: { title: string; body: string }) => void
   ctx: Space
   repo: Repo
   run: Run

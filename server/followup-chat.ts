@@ -24,6 +24,7 @@ export async function previewFollowup(
     proposal = await session.invoke('dispatch_task', {
       repoId: card.repoId,
       issueId: card.issueId,
+      delivery: 'local',
       title: ('补测 · ' + card.title).slice(0, 120).toWellFormed(),
       goal: text,
       acceptance: '逐项报告复测步骤、预期与实际结果，注明尚未验证的条件，不自动验收。',

@@ -5,6 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { all, one, tx, write } from './db.ts'
 import { execute, discard } from './agent.ts'
 import { saveTaskGit, taskGit } from './task-git.ts'
+import { deliveryRecord, setDelivery, withDelivery } from './run-delivery.ts'
+import type { Delivery } from './task-delivery-policy.ts'
 import type { Space, Run, Issue, Repo, RunEvent, TaskGit } from './contracts.ts'
 export function fail(message: string, statusCode = 400): never {
   throw Object.assign(Error(message), { statusCode })
@@ -55,6 +57,7 @@ export function propose(
   acceptance: string,
   plan?: TaskGit,
   title = recordTitle(goal),
+  delivery?: Delivery,
 ) {
   const issue = lookup<Issue>(ctx, 'issues', issueId)
   const repo = lookup<Repo>(ctx, 'repos', repoId)
@@ -76,6 +79,7 @@ export function propose(
       t,
     )
     saveTaskGit(ctx, id, plan)
+    setDelivery(ctx, id, repo, [title, goal, acceptance].join('\n'), delivery)
     return id
   })
 }
@@ -123,9 +127,18 @@ function status(
     reason,
   )
 }
-export function act(ctx: Space, id: string, action: string, followup = '', approvalId = '') {
+export function act(
+  ctx: Space,
+  id: string,
+  action: string,
+  followup = '',
+  approvalId = '',
+  delivery?: Delivery,
+) {
   return tx(ctx, () => {
     const run = lookup<Run>(ctx, 'runs', id)
+    if (delivery && action !== 'confirm' && action !== 'continue')
+      fail('仅确认和继续执行时可更改交付方式。')
     if (
       (action === 'confirm' && run.status === 'proposed') ||
       (action === 'continue' && ['review', 'interrupted', 'failed'].includes(run.status))
@@ -141,10 +154,15 @@ export function act(ctx: Space, id: string, action: string, followup = '', appro
         )
       )
         fail('该事项已有正在处理的任务')
+      const text =
+        action === 'confirm' ? [run.title, run.goal, run.acceptance, followup].join('\n') : followup
+      setDelivery(ctx, id, lookup<Repo>(ctx, 'repos', run.repoId), text, delivery)
       if (followup) write(ctx, 'UPDATE runs SET goal=goal||? WHERE id=?', '\n补充要求：' + followup, id)
       status(ctx, run, 'queued', 'doing')
     } else if (action === 'accept' && run.status === 'review') {
       status(ctx, run, 'accepted', 'done')
+      if (deliveryRecord(ctx, id)?.delivered)
+        write(ctx, 'DELETE FROM followup_integrations WHERE runId=?', id)
       write(ctx, "UPDATE suggestions SET state='dismissed' WHERE issueId=?", run.issueId)
     } else if (action === 'stop' && ['queued', 'running', 'approval'].includes(run.status)) {
       status(ctx, run, 'interrupted', 'blocked', 'stopped')
@@ -182,7 +200,7 @@ export async function removeRun(ctx: Space, id: string, verify?: () => void) {
 export function details(ctx: Space, id: string, after = 0) {
   const run = lookup<Run>(ctx, 'runs', id)
   return {
-    run,
+    run: withDelivery(ctx, run),
     git: taskGit(ctx, id),
     events: all<RunEvent>(ctx, 'SELECT * FROM events WHERE runId=? AND id>? ORDER BY id', id, after),
     approval: pendingApproval(ctx, id),
@@ -204,7 +222,7 @@ export async function runNext(ctx: Space, runner = execute) {
     if (!item) return
     status(ctx, item, 'running')
     write(ctx, "INSERT OR REPLACE INTO jobs VALUES(?,'run','running',?,NULL)", item.id, Date.now())
-    return item
+    return withDelivery(ctx, item)
   })
   if (!run) return false
   const { id } = run

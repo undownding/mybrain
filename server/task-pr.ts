@@ -10,7 +10,8 @@ import { pushOrigin } from './ops-push.ts'
 import { publishPull } from './pr-remote.ts'
 import { checkRepoPatch, checkText, safeRepoPath } from './repo-safety.ts'
 import { repoGit, repoTarget, withRepoWrite } from './repo-target.ts'
-import { fetchCommits, remoteHeads } from './task-remote.ts'
+import { fetchCommits, remoteDefaultBranch, remoteHeads } from './task-remote.ts'
+import { deliveryRecord, recordTaskPull } from './run-delivery.ts'
 
 const pullInput = z.strictObject({
   base: z.string().trim().min(1).max(200).optional(),
@@ -31,7 +32,12 @@ async function snapshot(req: AgentRequest, tree: string, parent: string, base: s
   const { ctx, repo, run } = req
   const scope = { ctx, scope: run.projectId }
   const current = item(scope, 'runs', run.id)
-  if (current.status !== 'running' || current.worktree !== tree || current.repoId !== repo.id)
+  if (
+    current.status !== 'running' ||
+    current.worktree !== tree ||
+    current.repoId !== repo.id ||
+    current.issueId !== run.issueId
+  )
     invalid('任务已停止或工作树不匹配。')
   const target = await repoTarget(scope, { repoId: repo.id, runId: run.id })
   if (
@@ -91,6 +97,53 @@ async function snapshot(req: AgentRequest, tree: string, parent: string, base: s
 }
 
 export async function createTaskPull(req: AgentRequest, tree: string, parent: string, input: unknown) {
+  // Only legacy sessions can initiate a write during a turn. They still
+  // require approval of their exact diff. New tasks publish after success.
+  if (req.run.delivery || deliveryRecord(req.ctx, req.run.id))
+    invalid('当前任务只允许按派工时的交付方式执行。')
+  return (await publish(req, tree, parent, input, false)).url
+}
+
+export async function deliverTaskPull(
+  req: AgentRequest,
+  tree: string,
+  base: { ref: string; sha: string },
+  draft?: { title: string; body: string },
+) {
+  const saved = deliveryRecord(req.ctx, req.run.id)
+  if (
+    req.run.delivery !== 'pr' ||
+    saved?.delivery !== 'pr' ||
+    saved.slug !== req.repo.slug ||
+    saved.path !== req.repo.path
+  )
+    invalid('任务未授权向此仓库交付 PR。', 409)
+  if (saved.prUrl && (!saved.revision || !saved.base || saved.parent !== base.sha))
+    invalid('原 PR 并非本工作树发布或基线已变化，请核对后重新派工。', 409)
+  const branch = base.ref.startsWith('origin/') ? base.ref.slice(7) : undefined
+  if (saved.base && branch && branch !== saved.base)
+    invalid('指定分支与原 PR 的目标分支不同，请核对后重新派工。', 409)
+  const target = saved.base ?? branch ?? (await remoteDefaultBranch(req.repo, req.signal))
+  return publish(
+    req,
+    tree,
+    base.sha,
+    {
+      base: target,
+      title: draft?.title ?? '更新项目代码',
+      body: draft?.body ?? '由 MyBrain 的 Codex 任务提交。',
+    },
+    true,
+  )
+}
+
+async function publish(
+  req: AgentRequest,
+  tree: string,
+  parent: string,
+  input: unknown,
+  automatic: boolean,
+) {
   const { repo, run, signal } = req
   signal.throwIfAborted()
   if (req.repair || !repo.slug || !/^[a-f0-9]{40}$/.test(parent) || !/^[A-Za-z0-9_-]+$/.test(run.id))
@@ -98,10 +151,22 @@ export async function createTaskPull(req: AgentRequest, tree: string, parent: st
   const parsed = pullInput.safeParse(input)
   if (!parsed.success) invalid('请提供 PR 标题、正文及可选的目标分支名。')
   const { title, body } = parsed.data
+  const saved = deliveryRecord(req.ctx, run.id)
+  const previous =
+    saved?.prUrl && saved.revision ? { url: saved.prUrl, revision: saved.revision } : undefined
   const head = 'mybrain/' + run.id
   const base = parsed.data.base ?? (await defaultBase(repo.path))
+  // A new draft on retry must not change an already published commit's
+  // identity if GitHub accepted the push but the response was lost.
+  // The task title may be taken verbatim from the user's private request.
   checkText([base, title, body].join('\n'))
   const change = await snapshot(req, tree, parent, base)
+  const [first, ...rest] = change.paths
+  const message = automatic
+    ? '更新 ' +
+      (first.length <= 140 ? first : '项目代码') +
+      (rest.length ? ' 等 ' + change.paths.length + ' 个文件' : '')
+    : title
   const ref = 'refs/heads/' + base
   const tip = (await remoteHeads(repo, [ref]))[ref]
   // A local HEAD may contain other, unpublished work. Never push those
@@ -114,33 +179,60 @@ export async function createTaskPull(req: AgentRequest, tree: string, parent: st
     )
   }
   signal.throwIfAborted()
-  const approval = [
-    '推送独立分支并创建 GitHub PR · ' + repo.slug,
-    head + ' → ' + base,
-    '任务基线 ' + parent + ' · 不合并，不部署。推送和 PR 可能触发仓库自动化。',
-    title,
-    body,
-    '变更文件（' + change.paths.length + '）',
-    ...change.paths,
-    '本次提交差异',
-    change.patch,
-  ].join('\n')
-  if (!(await req.approve(approval, signal))) invalid('创建 PR 未获批准，请勿自动重试。')
+  if (!automatic) {
+    const approval = [
+      '推送独立分支并创建 GitHub PR · ' + repo.slug,
+      head + ' → ' + base,
+      '任务基线 ' + parent + ' · 不合并，不部署。推送和 PR 可能触发仓库自动化。',
+      title,
+      body,
+      '变更文件（' + change.paths.length + '）',
+      ...change.paths,
+      '本次提交差异',
+      change.patch,
+    ].join('\n')
+    if (!(await req.approve(approval, signal))) invalid('创建 PR 未获批准，请勿自动重试。')
+  }
   return withRepoWrite(repo.path, async () => {
     signal.throwIfAborted()
+    unchanged(deliveryRecord(req.ctx, run.id) ?? null, version(saved ?? null))
+    let commitParent = parent
+    let same = false
+    if (previous) {
+      const id = previous.revision
+      if (!/^[a-f0-9]{40}$/.test(id)) invalid('原 PR 的提交记录无效。')
+      if (!(await repoGit(tree, ['cat-file', '-t', id]).catch(() => '')))
+        await fetchCommits(repo, [id], signal)
+      await repoGit(tree, ['merge-base', '--is-ancestor', parent, id])
+      same = (await repoGit(tree, ['rev-parse', id + '^{tree}'])).trim() === change.object
+      commitParent = id
+    }
     await snapshot(req, tree, parent, base, version(change))
     // Stable identity lets a retry after a lost response recognize its own
     // branch. No ref is updated locally.
     const date = new Date(run.createdAt).toISOString()
-    const revision = (
-      await repoGit(tree, [...author, 'commit-tree', change.object, '-p', parent, '-m', title], undefined, {
-        commitDate: date,
-      })
-    ).trim()
+    const revision = same
+      ? commitParent
+      : (
+          await repoGit(
+            tree,
+            [...author, 'commit-tree', change.object, '-p', commitParent, '-m', message],
+            undefined,
+            {
+              commitDate: date,
+            },
+          )
+        ).trim()
     signal.throwIfAborted()
     req.event('git', '已确认发布 ' + repo.slug + ' · ' + head + ' → ' + base + ' · ' + revision)
-    const url = await publishPull(repo, { base, head, parent, revision, title, body }, signal)
+    const url = await publishPull(
+      repo,
+      { base, head, parent, revision, title, body, ...(previous && { previous }) },
+      signal,
+    )
     req.event('git', '已核实任务 PR · ' + url)
-    return url
+    const linked = recordTaskPull(req.ctx, run, repo, url, { base, parent, revision })
+    if (!linked) req.event('warning', '原事项已关联其他 PR，已保留该关联。本次交付链接保存在执行记录。')
+    return { url, linked }
   })
 }

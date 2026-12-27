@@ -15,6 +15,7 @@ const { buildApp } = await import('../server/app.ts')
 const { authDB, newCode } = await import('../server/pair.ts')
 const { git } = await import('../server/agent-git.ts')
 const { openSpace } = await import('../server/db.ts')
+const { recordTaskPull } = await import('../server/run-delivery.ts')
 const { runNext } = await import('../server/tasks.ts')
 const app = await buildApp(home)
 const auth = authDB(home)
@@ -25,7 +26,9 @@ async function capture(page: Page, name: string) {
   const wide = await page.evaluate(() =>
     [
       document.documentElement,
-      ...document.querySelectorAll('dialog[open], .todoList, .recordFilters, .memory'),
+      ...document.querySelectorAll(
+        'dialog[open], .todoList, .recordFilters, .memory, .taskDelivery, .runFooter',
+      ),
     ]
       .filter((el) => el.scrollWidth > el.clientWidth + 1)
       .map((el) => el.className || el.tagName),
@@ -179,10 +182,16 @@ try {
     const sha = (await git(repo, ['rev-parse', 'HEAD'])).trim()
     // Manual dispatch and resume must work with MyBrain's ChatGPT connection off.
     assert.equal((await snapshot()).connected, false)
-    await page.request.post(origin + '/api/work/repos', {
-      headers: { origin },
-      data: { projectId, slug: '', path: repo },
-    })
+    for (const [slug, path] of [
+      ['demo/example', repo],
+      ['', mkdtempSync(join(home, 'local-'))],
+    ]) {
+      await page.request.post(origin + '/api/work/repos', {
+        headers: { origin },
+        data: { projectId, slug, path },
+      })
+    }
+    const repos = (await snapshot()).repos.filter((r) => r.projectId === projectId)
     await page.reload()
     await page.getByLabel('筛选项目').selectOption(projectId)
     await row.getByText(title).click()
@@ -192,19 +201,46 @@ try {
     const taskTitle = '验证登录与布局'
     await dialog.getByLabel('任务标题').fill(taskTitle)
     assert.equal(await dialog.getByLabel('任务目标').inputValue(), body + '\n\n- [x] 核对间距')
+    const delivery = dialog.getByRole('checkbox', { name: '交付 PR' })
+    const selectRepo = dialog.getByLabel('执行仓库')
+    await selectRepo.selectOption(repos.find((r) => !r.slug)!.id)
+    assert.ok((await delivery.isDisabled()) && !(await delivery.isChecked()))
+    await selectRepo.selectOption(repos.find((r) => r.path === repo)!.id)
+    assert.ok(await delivery.isChecked())
+    for (const field of ['任务标题', '任务目标', '验收标准']) {
+      const input = dialog.getByLabel(field)
+      const original = await input.inputValue()
+      await input.fill(original + '，不要推送')
+      assert.ok((await delivery.isDisabled()) && !(await delivery.isChecked()))
+      await input.fill(original)
+      assert.ok(await delivery.isChecked())
+    }
+    await dialog
+      .getByText(/自动提交任务工作树的全部改动.*demo\/example.*无需再次确认/)
+      .scrollIntoViewIfNeeded()
+    await capture(page, 'delivery-' + tag)
+    if (mobile) await delivery.uncheck()
     await dialog.getByText('指定 Git 基线', { exact: false }).click()
     await dialog.getByLabel('任务基线').fill('topic')
     await dialog.getByLabel('只读对照').fill('main')
     await button(page, '预览任务').click()
     await dialog.getByText('基线 · topic · ' + sha).waitFor()
     await dialog.getByRole('heading', { name: taskTitle }).waitFor()
-    assert.equal((await snapshot()).runs.find((run) => run.issueId === issue.id)?.title, taskTitle)
+    const currentRun = async () => (await snapshot()).runs.find((run) => run.issueId === issue.id)!
+    assert.equal((await currentRun()).title, taskTitle)
+    assert.equal((await currentRun()).delivery, mobile ? 'local' : 'pr')
+    assert.equal(await delivery.isChecked(), !mobile)
+    await delivery.setChecked(mobile)
     await dialog.getByText(/通过 ChatGPT 登录 Codex/).waitFor()
     await dialog.getByText(/主机.*Codex.*Skills 和 MCP/).waitFor()
     await capture(page, 'dispatch-' + tag)
     await button(page, '确认执行').click()
     await button(page, '中断').click()
     await dialog.getByText(/Codex 当前的 ChatGPT 账号和模型配置/).waitFor()
+    assert.equal(await delivery.isChecked(), mobile)
+    await delivery.check()
+    await dialog.getByLabel('补充要求').fill('这次先不要推送')
+    assert.ok((await delivery.isDisabled()) && !(await delivery.isChecked()))
     await dialog.getByText('调整任务基线或对照').click()
     await dialog.getByLabel('任务基线').fill('main')
     await dialog.getByLabel('只读对照').fill('topic')
@@ -214,6 +250,7 @@ try {
     })
     await button(page, '继续执行').click()
     await dialog.getByText('基线 · main · ' + sha).waitFor()
+    assert.equal((await currentRun()).delivery, 'local')
     // Simulate Codex becoming ready after the modal already shows "running".
     // Session details must arrive over SSE even without a new log or status.
     const ctx = openSpace('work', home)
@@ -246,12 +283,17 @@ try {
     }
     // Simulate a completed retry. The issue row should open this result
     // directly and accepting it must update both histories.
+    assert.ok(!(await delivery.isChecked()))
+    await delivery.check()
     await button(page, '继续执行').click()
     await button(page, '中断').waitFor()
+    assert.equal((await currentRun()).delivery, 'pr')
     const retry = openSpace('work', home)
+    const taskPull = 'https://github.com/demo/example/pull/73'
     try {
       assert.ok(
-        await runNext(retry, async ({ event }) => {
+        await runNext(retry, async ({ event, run, repo }) => {
+          recordTaskPull(retry, run, repo, taskPull)
           event('command', 'pnpm test\n退出码 0\n24 tests passed')
           event('files', 'web/login.tsx\nweb/styles.css')
           return {
@@ -279,10 +321,11 @@ try {
     await dialog.getByRole('heading', { name: '验证结果' }).waitFor()
     await page.keyboard.press('Escape')
     await row.getByRole('button', { name: '验收结果' }).waitFor()
+    assert.equal(await row.getByRole('link', { name: 'PR #42' }).getAttribute('href'), prUrl)
     await capture(page, 'review-' + tag)
     await row.getByRole('button', { name: '验收结果' }).click()
     await dialog.locator('.runResult strong').filter({ hasText: '全部测试通过' }).waitFor()
-    assert.equal(await dialog.getByRole('link', { name: 'PR #42' }).getAttribute('href'), prUrl)
+    assert.equal(await dialog.getByRole('link', { name: 'PR #73' }).getAttribute('href'), taskPull)
     if (!mobile) assert.ok((await dialog.boundingBox())!.width > 1000)
     await capture(page, 'result-' + tag)
     await dialog.getByRole('button', { name: /代码变更/ }).click()
@@ -305,7 +348,27 @@ try {
     await dialog.locator('.runLog pre').filter({ hasText: '24 tests passed' }).waitFor()
     await capture(page, 'log-' + tag)
     await button(page, '继续执行').click()
+    assert.ok(await delivery.isChecked())
     await dialog.getByLabel('补充要求').fill('补充本地验证')
+    await button(page, '取消').click()
+    // A pre-upgrade run lacks publication consent. The issue's own link
+    // should still be visible, without enabling a push on the next turn.
+    await page.keyboard.press('Escape')
+    await page.route(
+      '**/api/work/runs/' + (await currentRun()).id,
+      async (route) => {
+        const response = await route.fetch()
+        const detail = await response.json()
+        detail.run.delivery = null
+        detail.run.prUrl = null
+        await route.fulfill({ response, json: detail })
+      },
+      { times: 1 },
+    )
+    await row.getByRole('button', { name: '验收结果' }).click()
+    assert.equal(await dialog.getByRole('link', { name: 'PR #42' }).getAttribute('href'), prUrl)
+    await button(page, '继续执行').click()
+    assert.ok((await delivery.isEnabled()) && !(await delivery.isChecked()))
     await button(page, '取消').click()
     await button(page, '接受结果').click()
     await dialog.locator('.runHeading').getByText('已验收').waitFor()

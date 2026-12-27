@@ -150,6 +150,36 @@ dialog.wide:has(.runModal) > section {
 .runFooter .formActions {
   margin: 0;
 }
+.taskDelivery {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.runFooter .taskDelivery {
+  flex: 1 1 350px;
+  padding-right: 12px;
+}
+.taskDelivery label.checkbox {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+.taskDelivery input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--primary);
+}
+.taskDelivery label:has(:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
 .runLog summary::-webkit-details-marker,
 .runContext summary::-webkit-details-marker {
   display: none;
@@ -310,6 +340,14 @@ dialog.wide:has(.runModal) > section {
   }
   .runFooter .formActions {
     width: 100%;
+  }
+  .runFooter:has(.taskDelivery) {
+    padding-top: 6px;
+  }
+  .runFooter .taskDelivery {
+    padding: 0;
+    max-height: 25dvh;
+    overflow-y: auto;
   }
   .runFooter .formActions .btn {
     min-height: 38px;

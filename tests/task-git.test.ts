@@ -9,7 +9,7 @@ import type { ChatOperation, Run, Space } from '../server/contracts.ts'
 import { one, openSpace, write } from '../server/db.ts'
 import { prepareTaskTree } from '../server/task-git.ts'
 import { fetchCommits, remoteHeads } from '../server/task-remote.ts'
-import { runNext } from '../server/tasks.ts'
+import { details, propose, runNext } from '../server/tasks.ts'
 
 vi.mock('../server/task-remote.ts', () => ({ remoteHeads: vi.fn(), fetchCommits: vi.fn() }))
 
@@ -43,11 +43,11 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-async function ask(name: string, args: object) {
+async function ask(name: string, args: object, text = '派工') {
   const id = Number(
-    write(ctx, "INSERT INTO today_messages(role,text,createdAt) VALUES('user','派工',1)").lastInsertRowid,
+    write(ctx, "INSERT INTO today_messages(role,text,createdAt) VALUES('user',?,1)", text).lastInsertRowid,
   )
-  const result = await chatTools(ctx, 'today', id, '派工', () => true).invoke(name, args)
+  const result = await chatTools(ctx, 'today', id, text, () => true).invoke(name, args)
   const [card] = bindOperations(ctx, 'today', id, randomUUID())
   return { result, card }
 }
@@ -55,6 +55,7 @@ async function confirm(card: ChatOperation) {
   expect(card?.state).toBe('pending')
   const { operation } = await decide(ctx, { scope: 'today', id: card.id, decision: 'confirm' })
   expect(operation?.state, operation?.result).toBe('applied')
+  return operation!.result
 }
 async function work() {
   let prepared: (Awaited<ReturnType<typeof prepareTaskTree>> & { threadId: string | null }) | undefined
@@ -136,6 +137,93 @@ async function oldReview() {
   expect(await head(prepared!.tree)).toBe(main)
   return { tree: prepared!.tree, resume: { runId: run().id, action: 'continue' } }
 }
+
+it('白龙派工明确展示 PR 授权，续跑沿用原模式，查询与验收使用任务 PR', async () => {
+  const { card } = await ask('dispatch_task', { ...task, goal: '修复同步' })
+  expect(card.title).toContain('自动交付 PR')
+  expect(card.detail).toContain('推送到 example/demo 的独立分支')
+  expect(card.detail).toContain('推送前不再确认')
+  expect(run()).toBeUndefined()
+  await confirm(card)
+  const runId = run().id
+  expect(details(ctx, runId).run).toMatchObject({ delivery: 'pr', prUrl: null })
+  await work()
+  const prUrl = 'https://github.com/example/demo/pull/42'
+  write(ctx, 'UPDATE run_delivery SET prUrl=? WHERE runId=?', prUrl, runId)
+  const linked = { id: runId, delivery: 'pr', prUrl }
+  expect((await ask('get_run', { runId })).result).toMatchObject(linked)
+  expect((await ask('list_runs', { issueId: run().issueId })).result).toMatchObject([linked])
+  const resume = await ask('run_action', { runId, action: 'continue', followup: '修复重试逻辑' })
+  expect(resume.card.detail).toContain('更新已关联的 PR')
+  expect(resume.card.detail).toContain(prUrl)
+  await confirm(resume.card)
+  expect(details(ctx, runId).run).toMatchObject(linked)
+  await work()
+  const accept = { runId, action: 'accept' }
+  expect((await ask('run_action', { ...accept, delivery: 'local' })).result).toHaveProperty('error')
+  const receipt = await confirm((await ask('run_action', accept)).card)
+  expect(receipt).toContain(prUrl)
+  expect(receipt).not.toContain('尚未整合')
+})
+
+it.each([
+  ['只在本地修改，不要推送', { delivery: 'pr' }],
+  ['修复同步', { delivery: 'local' }],
+  ['修复同步', { delivery: 'pr', acceptance: '不要推送' }],
+])('白龙派工按用户原话和任务要求限制交付 · %s %j', async (text, changes) => {
+  const { card } = await ask('dispatch_task', { ...task, ...changes }, text)
+  expect(card.title).toContain('仅本地交付')
+  expect(card.detail).toContain('不自动推送')
+  await confirm(card)
+  expect(details(ctx, run().id).run.delivery).toBe('local')
+})
+
+it('未绑定 GitHub 时不能授权推送，交付方式变更后旧续跑卡失效', async () => {
+  write(ctx, "UPDATE repos SET slug='' WHERE id='r'")
+  const { card } = await ask('dispatch_task', { ...task, delivery: 'pr' })
+  expect(card.title).toContain('仅本地交付')
+  await confirm(card)
+  const runId = run().id
+  expect(details(ctx, runId).run.delivery).toBe('local')
+  await work()
+  const resume = await ask('run_action', { runId, action: 'continue' })
+  write(ctx, "UPDATE run_delivery SET delivery='pr' WHERE runId=?", runId)
+  const result = await decide(ctx, { scope: 'today', id: resume.card.id, decision: 'confirm' })
+  expect(result.operation?.state).toBe('failed')
+  expect(run().status).toBe('review')
+})
+
+it('确认时核对原始要求，续跑可以明确改选交付方式，补充要求可禁止推送', async () => {
+  write(ctx, "INSERT INTO issues VALUES('i','p','同步','todo',NULL,1,1,NULL,NULL,NULL)")
+  const runId = propose(ctx, 'i', 'r', '修复同步，不要推送', '测试通过')
+  const confirmTask = { runId, action: 'confirm', delivery: 'pr' }
+  await confirm((await ask('run_action', confirmTask)).card)
+  expect(details(ctx, runId).run.delivery).toBe('local')
+  await work()
+  const resume = { runId, action: 'continue', delivery: 'pr' }
+  await confirm((await ask('run_action', resume, '继续并创建 PR')).card)
+  expect(details(ctx, runId).run.delivery).toBe('pr')
+  await work()
+  await confirm((await ask('run_action', { ...resume, followup: '本轮不要推送' })).card)
+  expect(details(ctx, runId).run.delivery).toBe('local')
+})
+
+it('升级前无交付授权的派工卡和旧任务续跑均保留本地交付', async () => {
+  const { card } = await ask('dispatch_task', { ...task, goal: '修复同步' })
+  write(ctx, "UPDATE chat_operations SET payload=json_remove(payload,'$.a.delivery') WHERE id=?", card.id)
+  await confirm(card)
+  const runId = run().id
+  expect(details(ctx, runId).run.delivery).toBe('local')
+  await work()
+  write(ctx, 'DELETE FROM run_delivery WHERE runId=?', runId)
+  const legacy = { delivery: null, prUrl: null }
+  expect((await ask('list_runs', {})).result).toMatchObject([legacy])
+  expect((await ask('get_run', { runId })).result).toMatchObject(legacy)
+  const resume = await ask('run_action', { runId, action: 'continue' })
+  expect(resume.card.title).toContain('仅本地交付')
+  await confirm(resume.card)
+  expect(details(ctx, runId).run.delivery).toBe('local')
+})
 
 it('在原待验收任务上纠正基线，后续继续保留工作树、线程和两端提交', async () => {
   const { tree, resume } = await oldReview()

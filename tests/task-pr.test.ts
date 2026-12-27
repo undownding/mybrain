@@ -2,17 +2,25 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { codexTurn } from '../server/agent-codex.ts'
+import { deliveryRecord, recordTaskPull } from '../server/run-delivery.ts'
+import { deliveryMode } from '../server/task-delivery-policy.ts'
 import { git, worktree } from '../server/agent-git.ts'
 import type { AgentRequest, Repo, Run, Space } from '../server/contracts.ts'
-import { openSpace, write } from '../server/db.ts'
+import { one, openSpace, write } from '../server/db.ts'
 import { publishPull } from '../server/pr-remote.ts'
 import { createTaskPull } from '../server/task-pr.ts'
 import { taskPullServer } from '../server/task-pr-mcp.ts'
 import { remoteHeads } from '../server/task-remote.ts'
-import { lookup, propose } from '../server/tasks.ts'
+import { act, details, lookup, propose, runNext } from '../server/tasks.ts'
 
+vi.mock('../server/agent-codex.ts', () => ({ codexTurn: vi.fn() }))
 vi.mock('../server/pr-remote.ts', () => ({ publishPull: vi.fn() }))
-vi.mock('../server/task-remote.ts', () => ({ remoteHeads: vi.fn(), fetchCommits: vi.fn() }))
+vi.mock('../server/task-remote.ts', () => ({
+  remoteDefaultBranch: async () => 'develop',
+  remoteHeads: vi.fn(),
+  fetchCommits: vi.fn(),
+}))
 
 const slug = 'example/demo'
 const url = 'https://github.com/' + slug + '/pull/17'
@@ -213,4 +221,147 @@ it.each(['隐藏路径', '二进制文件', '软链接', '大文件'])('不上�
   await expect(createTaskPull(req, tree, baseSha, target)).rejects.toThrow()
   expect(approve).not.toHaveBeenCalled()
   expect(publishPull).not.toHaveBeenCalled()
+})
+
+function prepareRun() {
+  write(ctx, "UPDATE runs SET title='私人项目代号',status='review' WHERE id=?", req.run.id)
+  write(ctx, "UPDATE jobs SET state='review' WHERE id=?", req.run.id)
+}
+
+async function resume(
+  text: string,
+  mode?: 'pr' | 'local',
+  options = { blocked: false, draft: true },
+  followup = '',
+) {
+  const id = req.run.id
+  act(ctx, id, 'continue', followup, undefined, mode)
+  vi.mocked(codexTurn).mockImplementationOnce(async (request, path) => {
+    expect(path).toBe(tree)
+    if (options.draft) request.preparePull?.(input)
+    writeFileSync(join(path, 'sync.txt'), text + '\n')
+    return { summary: '私人执行日志', blocked: options.blocked }
+  })
+  await runNext(ctx)
+  return details(ctx, id).run
+}
+
+it('成功后才交付并关联，续跑可幂等核对或在原 PR 追加提交，保留独立工作树', async () => {
+  prepareRun()
+  const original = await snapshot(req.repo.path)
+  const run = await resume('fixed', 'pr')
+  expect(run).toMatchObject({ status: 'review', delivery: 'pr', prUrl: url })
+  expect(run.summary).toContain('[PR #17](' + url + ') 已关联原事项')
+  expect(lookup(ctx, 'issues', 'i')).toMatchObject({ prUrl: url, status: 'review' })
+  expect(one(ctx, 'SELECT 1 FROM approvals')).toBeUndefined()
+  const calls = vi.mocked(publishPull).mock.calls
+  const first = calls[0][1]
+  expect(first).toMatchObject({ ...target, parent: baseSha, head: 'mybrain/' + run.id })
+  expect(first.previous).toBeUndefined()
+  expect(await git(tree, ['log', '-1', '--format=%s', first.revision])).not.toContain('私人项目代号')
+  expect(deliveryRecord(ctx, run.id)).toMatchObject({ revision: first.revision, delivered: 1 })
+  const previous = { url, revision: first.revision }
+  await resume('fixed')
+  expect(calls[1][1]).toEqual({ ...first, previous })
+  await resume('second')
+  const next = calls[2][1]
+  expect(next.previous).toEqual(previous)
+  expect((await git(tree, ['show', '-s', '--format=%P', next.revision])).trim()).toBe(first.revision)
+  expect(await git(tree, ['show', next.revision + ':sync.txt'])).toBe('second\n')
+  expect(await snapshot(req.repo.path)).toEqual(original)
+  expect((await git(tree, ['rev-parse', 'HEAD'])).trim()).toBe(baseSha)
+  expect(await resume('original')).toMatchObject({
+    status: 'failed',
+    prUrl: url,
+    summary: expect.stringContaining('原 PR'),
+  })
+  expect(await resume('local', 'local')).toMatchObject({ status: 'review', prUrl: url, delivery: 'local' })
+  expect(deliveryRecord(ctx, run.id)).toMatchObject({ revision: next.revision, delivered: 0 })
+  expect(publishPull).toHaveBeenCalledTimes(3)
+})
+
+it('模型未提供草稿时仍交付，避免把私人标题、执行日志或错误链接发往 GitHub', async () => {
+  prepareRun()
+  const existing = 'https://github.com/example/demo/pull/22'
+  write(ctx, 'UPDATE issues SET prUrl=? WHERE id=?', existing, 'i')
+  const run = await resume('fixed', 'pr', { blocked: false, draft: false })
+  expect(run).toMatchObject({
+    status: 'review',
+    prUrl: url,
+    summary: expect.stringContaining('已保留原关联'),
+  })
+  expect(lookup(ctx, 'issues', 'i')).toMatchObject({ prUrl: existing })
+  const published = vi.mocked(publishPull).mock.calls[0][1]
+  expect(JSON.stringify(published)).not.toMatch(/私人|pull\/22/)
+  expect(() => recordTaskPull(ctx, run, req.repo, existing)).toThrow()
+  expect(() => recordTaskPull(ctx, run, req.repo, 'https://github.com/example/other/pull/17')).toThrow()
+})
+
+it('远端结果不明时保留差异并标记受阻，重试使用同一提交', async () => {
+  prepareRun()
+  vi.mocked(publishPull).mockRejectedValueOnce(Error('raw private failure'))
+  const failed = await resume('fixed', 'pr')
+  expect(failed).toMatchObject({ status: 'failed', prUrl: null, diff: expect.stringContaining('+fixed') })
+  expect(failed.summary).toContain('PR 交付未确认')
+  expect(failed.summary).not.toContain('raw private failure')
+  expect(lookup(ctx, 'issues', 'i')).toMatchObject({ prUrl: null, status: 'blocked' })
+  expect(await resume('fixed', undefined, { blocked: false, draft: false })).toMatchObject({
+    status: 'review',
+    prUrl: url,
+  })
+  const calls = vi.mocked(publishPull).mock.calls
+  expect(calls[1][1].revision).toBe(calls[0][1].revision)
+})
+
+it('本地、无内容、受阻或明确禁止推送时不调用远端', async () => {
+  prepareRun()
+  expect(await resume('fixed', 'local')).toMatchObject({ status: 'review', delivery: 'local' })
+  expect(await resume('original', 'pr')).toMatchObject({ status: 'review', prUrl: null })
+  expect(await resume('unfinished', 'pr', { draft: true, blocked: true })).toMatchObject({
+    status: 'failed',
+    prUrl: null,
+  })
+  expect(await resume('fixed', 'pr', undefined, '不推送、不部署')).toMatchObject({
+    status: 'review',
+    delivery: 'local',
+  })
+  await expect(createTaskPull(req, tree, baseSha, target)).rejects.toThrow(/交付方式/)
+  expect(remoteHeads).not.toHaveBeenCalled()
+  expect(publishPull).not.toHaveBeenCalled()
+  expect(approve).not.toHaveBeenCalled()
+})
+
+it('只在派工授权且没有明确限制时交付', () => {
+  for (const text of [
+    '不要创建 PR',
+    '只改本地',
+    '不推送、不部署',
+    '只跑测试',
+    '仅保留在本地',
+    '不要提交',
+    'do not create a PR',
+    'without pushing',
+    'keep it local',
+    '先别开 PR',
+  ]) {
+    expect(deliveryMode(slug, text, 'pr'), text).toBe('local')
+  }
+  expect(deliveryMode(slug, '修复登录，提 PR，不合并、不部署')).toBe('pr')
+  expect(deliveryMode('', '新功能')).toBe('local')
+  expect(deliveryMode(slug, '创建 PR', 'local')).toBe('local')
+  expect(deliveryMode(slug, '创建 PR', null)).toBe('local')
+})
+
+it('验收后补录核实过的 PR 保留完成状态，撤销待整合提醒且不授予后续推送权限', () => {
+  prepareRun()
+  write(ctx, "INSERT INTO followup_projects VALUES('p',1,'g')")
+  write(ctx, "UPDATE runs SET diff='verified change' WHERE id=?", req.run.id)
+  act(ctx, req.run.id, 'accept')
+  const run = details(ctx, req.run.id).run
+  expect(one(ctx, 'SELECT 1 FROM followup_integrations')).toBeDefined()
+  expect(recordTaskPull(ctx, run, req.repo, url)).toBe(true)
+  expect(recordTaskPull(ctx, run, req.repo, url)).toBe(true)
+  expect(one(ctx, 'SELECT 1 FROM followup_integrations')).toBeUndefined()
+  expect(details(ctx, run.id).run).toMatchObject({ status: 'accepted', delivery: 'local', prUrl: url })
+  expect(lookup(ctx, 'issues', 'i')).toMatchObject({ status: 'done', prUrl: url })
 })

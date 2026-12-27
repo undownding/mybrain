@@ -26,7 +26,7 @@ import { beginLogin, logout, accessToken } from '../server/agent-auth.ts'
 import { all, defaults, openSpace, saveSettings, write } from '../server/db.ts'
 import { chatTools } from '../server/chat-tools.ts'
 import { previewGit } from '../server/task-git.ts'
-import { propose } from '../server/tasks.ts'
+import { act, details, propose, runNext } from '../server/tasks.ts'
 import type { AgentRequest, Repo, Run, Space } from '../server/contracts.ts'
 import type { Activity } from '../server/chat-activity.ts'
 
@@ -1246,6 +1246,12 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       'cat tracked.txt >> sandbox.txt',
     ].join(' && ')
     let repairStart = 0
+    const scripted = new Map<number, { namespace?: string; name: string; arguments: string }>()
+    scripted.set(7, {
+      namespace: 'mcp__mybrain_pr',
+      name: 'create_pull_request',
+      arguments: JSON.stringify({ title: '修复同步', body: '已通过本地测试', base: 'main' }),
+    })
     const calls: { auth: string | undefined; body: Record<string, unknown> }[] = []
     const http = createServer(async (req, res) => {
       if (req.url === '/probe') {
@@ -1285,24 +1291,19 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
               type: 'function_call',
               id: 'fc_' + n,
               call_id: 'call_' + n,
-              ...(n === 7
-                ? { namespace: 'mcp__mybrain_pr', name: 'create_pull_request' }
-                : mcp
-                  ? { namespace: 'mcp__host_fixture', name: 'host_probe' }
-                  : { name: 'exec_command' }),
-              arguments: JSON.stringify(
-                n === 7
-                  ? { title: '修复同步', body: '已通过本地测试', base: 'main' }
-                  : mcp
-                    ? {}
-                    : {
+              ...(scripted.get(n) ??
+                (mcp
+                  ? { namespace: 'mcp__host_fixture', name: 'host_probe', arguments: '{}' }
+                  : {
+                      name: 'exec_command',
+                      arguments: JSON.stringify({
                         cmd: !repairStart
                           ? cmd.replace('HOST_FIXTURE', 'http://127.0.0.1:' + req.socket.localPort)
                           : n === repairStart + 2
                             ? `echo "require('node:test')('bookmark', () => require('node:assert/strict').equal(require('./store'), 1))" > bookmark.test.js`
                             : "echo 'module.exports = 1' > store.js",
-                      },
-              ),
+                      }),
+                    })),
               status: 'completed',
             }
           : {
@@ -1475,10 +1476,72 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
         expect.any(AbortSignal),
       )
       expect(publish).toHaveBeenCalledTimes(1)
-      heads.mockRestore()
-      publish.mockRestore()
       await discard(ctx, repo, run)
       write(ctx, "UPDATE runs SET status='discarded' WHERE id=?", run.id)
+
+      // An authorized task can only draft during its turn. The Worker publishes
+      // once after the final response and leaves acceptance to the user.
+      const start = calls.length
+      const draft = { title: '修复断线重连', body: '已验证重连后的同步结果。' }
+      scripted.set(start + 1, {
+        name: 'exec_command',
+        arguments: JSON.stringify({ cmd: 'echo restored > reconnect.txt' }),
+      })
+      scripted.set(start + 2, {
+        namespace: 'mcp__mybrain_pr',
+        name: 'prepare_pull_request',
+        arguments: JSON.stringify(draft),
+      })
+      const prUrl = 'https://github.com/demo/test/pull/43'
+      const postedAt: number[] = []
+      publish.mockClear().mockImplementation(async () => {
+        postedAt.push(calls.length)
+        return prUrl
+      })
+      write(ctx, "INSERT INTO issues VALUES('auto','project','重连','todo',NULL,1,1,NULL,NULL,NULL)")
+      const task = propose(
+        ctx,
+        'auto',
+        repo.id,
+        '修复重连',
+        '验证同步',
+        await previewGit(ctx, repo, { baseRef: 'origin/main' }),
+        '重连',
+        'pr',
+      )
+      act(ctx, task, 'confirm')
+      const approve = vi.fn(async () => false)
+      await runNext(ctx, (request) =>
+        execute({
+          ...request,
+          approve,
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]),
+        }),
+      )
+      const delivered = details(ctx, task).run
+      expect(delivered.status, delivered.summary).toBe('review')
+      expect(delivered).toMatchObject({ delivery: 'pr', prUrl, summary: expect.stringContaining(prUrl) })
+      const tools = JSON.stringify(calls[start].body.tools)
+      expect(tools).toContain('prepare_pull_request')
+      expect(tools).not.toContain('create_pull_request')
+      expect(JSON.stringify(calls[start + 2].body.input)).toContain('已记录 PR 草稿')
+      expect(approve).not.toHaveBeenCalled()
+      expect(postedAt).toEqual([start + 3])
+      const publication = publish.mock.calls[0][1]
+      expect(publication).toMatchObject({
+        ...draft,
+        base: 'main',
+        head: 'mybrain/' + task,
+        parent: plan!.baseSha,
+      })
+      expect(git('show', publication.revision + ':reconnect.txt')).toBe('restored')
+      expect(all(ctx, "SELECT prUrl,status FROM issues WHERE id='auto'")).toEqual([
+        { prUrl, status: 'review' },
+      ])
+      heads.mockRestore()
+      publish.mockRestore()
+      await discard(ctx, repo, delivered)
+      write(ctx, "UPDATE runs SET status='discarded' WHERE id=?", task)
 
       // Same host app-server, account, skills and MCP, fresh autonomous
       // thread, real Git tree and an independent, offline Linux test runner.

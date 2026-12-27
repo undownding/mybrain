@@ -54,7 +54,9 @@ async function remote(repo: Repo, command: 'ls-remote' | 'fetch', refs: string[]
           '--no-write-fetch-head',
           '--no-write-commit-graph',
         ]
-      : ['--refs']
+      : refs[0] === 'HEAD'
+        ? ['--symref']
+        : ['--refs']
     const { stdout } = await execute(
       'git',
       [
@@ -80,6 +82,15 @@ async function remote(repo: Repo, command: 'ls-remote' | 'fetch', refs: string[]
   } finally {
     await rm(cwd, { force: true, recursive: true })
   }
+}
+
+// A checkout created via git init may not have an origin/HEAD. Read the
+// actual GitHub default rather than guessing from the local branch name.
+export async function remoteDefaultBranch(repo: Repo, signal: AbortSignal) {
+  const output = await remote(repo, 'ls-remote', ['HEAD'], signal)
+  const match = /^ref: (refs\/heads\/[^\t\n]+)\tHEAD\n[0-9a-f]{40}\tHEAD\n?$/.exec(output)
+  if (!match || !validRef(match[1])) invalid('无法核对 GitHub 默认分支，请指定 origin/目标分支。', 409)
+  return match[1].slice('refs/heads/'.length)
 }
 
 // Only a successful ls-remote can establish that a branch doesn't exist.

@@ -9,6 +9,8 @@ import { useUI, go, Modal, date, colors, runStates, Empty, issueKeywords } from 
 import type { Popup } from './common'
 import { api } from './ui'
 import { GitFields, gitSelection } from './GitFields'
+import { TaskDelivery, deliveryOption } from './TaskDelivery'
+import type { Issue, Repo } from '../server/contracts'
 import { RepairModal } from './RepairModal'
 import { RunModal } from './Runs'
 import { recordTitle } from '../server/record-title'
@@ -97,6 +99,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           issueId: id,
           repoId: field('repoId'),
           ...gitSelection(values),
+          delivery: values.has('delivery') ? 'pr' : 'local',
           title: field('title'),
           goal: field('goal') || field('title'),
           acceptance: field('acceptance'),
@@ -243,7 +246,8 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
           <input name="path" className="field" placeholder="/home/me/projects/example" />
         </label>
         <p className="muted">
-          至少填写一项。GitHub 用于只读核查，本地路径用于在确认派工后创建独立工作树。仅绑定你信任的仓库。
+          至少填写一项。GitHub 用于核查进展，本地路径用于创建独立工作树。同时绑定两项可选择交付
+          PR。仅绑定你信任的仓库。
         </p>
         {ok('绑定仓库')}
       </form>,
@@ -260,53 +264,7 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
         </div>
       ) : (
         <form className="form dispatchEditor" onSubmit={submit}>
-          <label>
-            任务标题
-            <input
-              className="field"
-              name="title"
-              defaultValue={recordTitle(issue.title)}
-              maxLength={120}
-              required
-            />
-          </label>
-          <label>
-            任务目标
-            <textarea
-              name="goal"
-              className="field"
-              rows={6}
-              placeholder="补充具体要求，留空时使用任务标题。"
-              defaultValue={[
-                recordTitle(issue.title) !== issue.title && issue.title,
-                issue.body,
-                issue.todos?.map((t) => (t.done ? '- [x] ' : '- [ ] ') + t.title).join('\n'),
-              ]
-                .filter(Boolean)
-                .join('\n\n')}
-            />
-          </label>
-          {!!issue.attachments?.length && <small>事项附件仅保存在本机，不会随任务发送。</small>}
-          <label>
-            验收标准
-            <textarea
-              name="acceptance"
-              className="field"
-              defaultValue="完成目标并运行相关测试，报告验证结果和剩余风险。"
-              required
-            />
-          </label>
-          <label>
-            执行仓库
-            <select className="field" name="repoId">
-              {repos.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.path}
-                </option>
-              ))}
-            </select>
-          </label>
-          <GitFields />
+          <DispatchFields issue={issue} repos={repos} />
           {ok('预览任务')}
         </form>
       ),
@@ -524,5 +482,71 @@ export function Popups({ popup, toast }: { popup: Popup; toast: string }) {
       ))}
       {!matches.length && <Empty>未找到匹配记录</Empty>}
     </>,
+  )
+}
+
+function DispatchFields({ issue, repos }: { issue: Issue; repos: Repo[] }) {
+  const [repoId, selectRepo] = useState(repos[0].id)
+  const [title, setTitle] = useState(() => recordTitle(issue.title))
+  const [goal, setGoal] = useState(() =>
+    [
+      title !== issue.title && issue.title,
+      issue.body,
+      issue.todos?.map((t) => (t.done ? '- [x] ' : '- [ ] ') + t.title).join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  )
+  const [acceptance, setAcceptance] = useState('完成目标并运行相关测试，报告验证结果和剩余风险。')
+  const [deliver, choose] = useState(true)
+  const repo = repos.find((r) => r.id === repoId)
+  return (
+    <>
+      <label>
+        任务标题
+        <input
+          className="field"
+          name="title"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          maxLength={120}
+          required
+        />
+      </label>
+      <label>
+        任务目标
+        <textarea
+          name="goal"
+          className="field"
+          rows={6}
+          placeholder="补充具体要求，留空时使用任务标题。"
+          value={goal}
+          onChange={(e) => setGoal(e.target.value)}
+        />
+      </label>
+      {!!issue.attachments?.length && <small>事项附件仅保存在本机，不会随任务发送。</small>}
+      <label>
+        验收标准
+        <textarea
+          name="acceptance"
+          className="field"
+          value={acceptance}
+          onChange={(e) => setAcceptance(e.target.value)}
+          required
+        />
+      </label>
+      <label>
+        执行仓库
+        <select className="field" name="repoId" value={repoId} onChange={(e) => selectRepo(e.target.value)}>
+          {repos.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.path}
+            </option>
+          ))}
+        </select>
+      </label>
+      <GitFields />
+      <TaskDelivery option={deliveryOption(repo?.slug, deliver, title, goal, acceptance)} choose={choose} />
+    </>
   )
 }
