@@ -30,7 +30,7 @@ export const commitSelection = z.strictObject({
     .regex(/^[^\x00-\x1f\x7f]+$/),
 })
 const schema = z.object({ ...targetFields, ...commitSelection.shape })
-const diff = [
+export const diff = [
   'diff',
   '--full-index',
   '--no-ext-diff',
@@ -40,7 +40,7 @@ const diff = [
   '--src-prefix=a/',
   '--dst-prefix=b/',
 ]
-const author = [
+export const author = [
   '-c',
   'user.name=MyBrain',
   '-c',

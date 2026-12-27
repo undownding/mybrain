@@ -12,6 +12,7 @@ import { githubEnvironment, githubObjects } from './github-git.ts'
 
 const execute = promisify(execFile)
 const sha = /^[0-9a-f]{40}$/
+const absent = '0'.repeat(40)
 
 // Git's ordinary fast-forward check alone would still allow a concurrent
 // rewind or branch deletion. Check the *advertised* old SHA inside this push.
@@ -24,15 +25,30 @@ read -r src new ref old
 if read -r extra; then exit 1; fi
 `
 
-export async function pushFastForward(repo: Repo, branch: string, before: string, revision: string) {
+export function pushFastForward(repo: Repo, branch: string, before: string, revision: string) {
+  return push(repo, branch, before, revision)
+}
+
+export function pushNewBranch(repo: Repo, branch: string, revision: string, signal: AbortSignal) {
+  return push(repo, branch, null, revision, signal)
+}
+
+async function push(
+  repo: Repo,
+  branch: string,
+  before: string | null,
+  revision: string,
+  signal?: AbortSignal,
+) {
   const source = await discoverGit(repo.path)
   if (
     !source?.slug ||
     source.path !== repo.path ||
     source.slug.toLowerCase() !== repo.slug.toLowerCase() ||
     !/^[\p{L}\p{N}_][\p{L}\p{N}._/-]{0,199}$/u.test(branch) ||
-    !sha.test(before) ||
+    (before !== null && (!sha.test(before) || before === absent)) ||
     !sha.test(revision) ||
+    revision === absent ||
     before === revision ||
     (await ghStatus()) !== 'ready'
   )
@@ -42,14 +58,21 @@ export async function pushFastForward(repo: Repo, branch: string, before: string
   const cwd = await mkdtemp(join(tmpdir(), 'mybrain-push-'))
   try {
     const env = githubEnvironment(cwd)
-    const options = { cwd, env, timeout: 15_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' as const }
+    const options = {
+      cwd,
+      env,
+      signal,
+      timeout: 15_000,
+      maxBuffer: 64 * 1024,
+      killSignal: 'SIGKILL' as const,
+    }
     await execute('git', ['init', '--quiet', '--bare', '--template='], options)
     const hook = join(cwd, 'pre-push')
     await writeFile(hook, prePush, { mode: 0o700, flag: 'wx' })
     await access(hook, constants.X_OK)
     env.GIT_OBJECT_DIRECTORY = await githubObjects(source.path)
     env.APPROVED_REF = ref
-    env.APPROVED_OLD = before
+    env.APPROVED_OLD = before ?? absent
     env.APPROVED_NEW = revision
     const { stdout } = await execute(
       'git',
@@ -70,9 +93,10 @@ export async function pushFastForward(repo: Repo, branch: string, before: string
       ],
       { ...options, timeout: 90_000 },
     )
-    // The single-space flag is the only fast-forward success in --porcelain.
+    // Git distinguishes a newly created ref (*) from a fast-forward (space).
     const updates = stdout.split('\n').filter((line) => line[1] === '\t')
-    if (updates.length !== 1 || !updates[0].startsWith(' \t' + revision + ':' + ref + '\t')) throw Error()
+    const expected = (before === null ? '*' : ' ') + '\t' + revision + ':' + ref + '\t'
+    if (updates.length !== 1 || !updates[0].startsWith(expected)) throw Error()
   } catch {
     // Never expose the command, remote output or authentication diagnostics.
     invalid('推送未获确认，请先核对远端同名分支的实际 SHA，勿直接重试。', 409)

@@ -36,10 +36,9 @@ function location(path: string, line: number) {
 }
 
 // Repository source has a grammar that ordinary messages, attachments, shell
-// output and MCP arguments do not. Mask *only* the assignment operator of a
-// simple lookup or a complete synthetic input string inside a test. This
-// keeps offsets, surrounding code and every token signature available to the
-// regular scanner, even on a line containing more than one assignment.
+// output and MCP arguments do not. Mask only syntax for simple lookups and
+// recognizable test fixtures. Preserve offsets, other assignments and token
+// signatures, even on a line containing more than one assignment.
 function sourceLine(path: string, line: string) {
   if (!/\.[cm]?[jt]sx?$/.test(path)) return line
   const mask = (match: string) => match.replace('=', ' ')
@@ -52,6 +51,14 @@ function sourceLine(path: string, line: string) {
       /(["'])(?:\\n)?(?:access_token|api_key)\s*=\s*(?:sensitive|(?:example|dummy|mock|test)(?:[-_](?:test|only|value|key|token))?)\1/g,
       mask,
     )
+    // A quoted WWW-Authenticate parameter isn't a bearer token. Also
+    // recognize test values derived entirely from the field's own name.
+    code = code
+      .replace(/\bBearer(?=\s+error_description\s*=\s*["'])/gi, '      ')
+      .replace(
+        /\b([a-z][a-z0-9]*)_api_key\s*:\s*(["'])(?:test|mock|dummy|private|public)-\1-key\2/gi,
+        (match) => match.replace(':', ' '),
+      )
   }
   return code
 }

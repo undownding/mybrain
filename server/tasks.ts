@@ -228,18 +228,34 @@ export async function runNext(ctx: Space, runner = execute) {
           patch.worktree ?? null,
           id,
         ),
-      approve: async (description) => {
+      approve: async (description, signal) => {
         const key = randomUUID()
         const createdAt = Date.now()
         const deadline = createdAt + approvalLifetime
-        tx(ctx, () => {
-          if (stopped()) throw Error('任务已中断')
-          status(ctx, lookup(ctx, 'runs', id), 'approval')
+        // A PR preview can arrive while Codex is requesting another MCP
+        // approval. Only one pending decision may own a task at a time.
+        const pending = tx(ctx, () => {
+          const current = lookup<Run>(ctx, 'runs', id)
+          if (current.status !== 'running' || signal?.aborted) return false
+          status(ctx, current, 'approval')
           write(ctx, 'INSERT INTO approvals VALUES(?,?,?,NULL,?)', key, id, description, createdAt)
           event(ctx, id, 'approval', description)
+          return true
         })
+        if (!pending) return false
         while (!ctrl.signal.aborted) {
           await sleep(400)
+          if (signal?.aborted) {
+            return tx(ctx, () => {
+              const current = lookup<Run>(ctx, 'runs', id)
+              write(ctx, 'UPDATE approvals SET decision=0 WHERE id=?', key)
+              if (current.status === 'approval') {
+                status(ctx, current, 'running')
+                event(ctx, id, 'approval', '工具调用已取消。')
+              }
+              return false
+            })
+          }
           const data = one<{ decision: number | null }>(
             ctx,
             'SELECT decision FROM approvals WHERE id=?',

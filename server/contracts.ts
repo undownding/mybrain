@@ -200,7 +200,7 @@ export type AgentRequest = {
   signal: AbortSignal
   event: (kind: string, text: string) => void
   progress: (patch: { threadId?: string; worktree?: string }) => void
-  approve: (description: string) => Promise<boolean>
+  approve: (description: string, signal?: AbortSignal) => Promise<boolean>
 }
 export type AppData = {
   preferences: InterventionPreference[]

@@ -82,9 +82,10 @@ async function remote(repo: Repo, command: 'ls-remote' | 'fetch', refs: string[]
   }
 }
 
-export async function remoteHeads(repo: Repo, refs: string[]): Promise<Record<string, string>> {
+// Only a successful ls-remote can establish that a branch doesn't exist.
+export async function queryRemoteHeads(repo: Repo, refs: string[], signal?: AbortSignal) {
   if (!refs.length || refs.length > 2 || !refs.every(validRef)) invalid('请指定有效的 GitHub 分支或 PR。')
-  const output = await remote(repo, 'ls-remote', refs)
+  const output = await remote(repo, 'ls-remote', refs, signal)
   const heads: Record<string, string> = {}
   for (const line of output.split('\n')) {
     const [id, ref] = line.split('\t')
@@ -92,6 +93,11 @@ export async function remoteHeads(repo: Repo, refs: string[]): Promise<Record<st
     if (!sha.test(id) || heads[ref]) invalid('GitHub 分支查询结果异常。', 409)
     heads[ref] = id
   }
+  return heads
+}
+
+export async function remoteHeads(repo: Repo, refs: string[]): Promise<Record<string, string>> {
+  const heads = await queryRemoteHeads(repo, refs)
   for (const ref of refs) if (!heads[ref]) invalid('GitHub 未找到指定引用 ' + ref + '。', 409)
   return heads
 }

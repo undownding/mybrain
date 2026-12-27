@@ -42,7 +42,9 @@ it('审批不被等待中的 Codex 阻塞。另一设备处理、继续原任务
     request.event('status', 'review')
     publishTaskFollowups(ctx)
     expect(cards()).toEqual([])
-    const result = await request.approve('仅本轮允许下载依赖')
+    const first = request.approve('仅本轮允许下载依赖')
+    expect(await request.approve('并行创建 PR')).toBe(false)
+    const result = await first
     return { summary: result ? '下载成功，12 项通过' : '审批失败', diff: '+test' }
   })
   publishTaskFollowups(ctx)

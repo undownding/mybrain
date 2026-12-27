@@ -22,6 +22,10 @@ async function localSource(c: OpContext, a: Args) {
     invalid('推送需要已绑定 GitHub 仓库的本地分支。请核对绑定、分支和提交。')
   if ((await repoGit(root, ['symbolic-ref', '-q', 'HEAD'])) !== 'refs/heads/' + branch + '\n')
     invalid('无法核对本地分支，请先检查当前 HEAD。')
+  return { target, origin: await pushOrigin(root, repo.slug, branch) }
+}
+
+export async function pushOrigin(root: string, slug: string, branch: string) {
   // Don't silently override a different push destination, multiple URLs,
   // config includes or ref mappings, even though the transport is isolated.
   const names = (await repoGit(root, ['config', '--null', '--name-only', '--list'])).split('\0')
@@ -39,8 +43,9 @@ async function localSource(c: OpContext, a: Args) {
   if (
     !raw.endsWith('\0') ||
     /^https:\/\/[^/]*@/i.test(url) ||
-    githubSlug(url).toLowerCase() !== repo.slug.toLowerCase() ||
-    hasCredential(repo.slug + ' ' + branch)
+    !slug ||
+    githubSlug(url).toLowerCase() !== slug.toLowerCase() ||
+    hasCredential(slug + ' ' + branch)
   )
     invalid('请检查 origin 是否为与绑定匹配且不含凭据的 GitHub 仓库。')
   if (
@@ -48,7 +53,7 @@ async function localSource(c: OpContext, a: Args) {
     (await repoGit(root, ['rev-parse', '--is-shallow-repository'])).trim() !== 'false'
   )
     invalid('无法完整核对提交历史，请先人工核对仓库。')
-  return { target, origin: version(url) }
+  return version(url)
 }
 
 type Target = Awaited<ReturnType<typeof repoTarget>>

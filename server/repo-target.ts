@@ -38,7 +38,12 @@ export async function withRepoWrite<T>(path: string, apply: () => T | Promise<T>
 
 // Only server-defined argv reach host Git. Never inherit a developer shell,
 // credential helpers, Git overrides, pager, hooks, or a remote transport.
-export async function repoGit(root: string, args: string[], index?: string) {
+export async function repoGit(
+  root: string,
+  args: string[],
+  index?: string,
+  { commitDate, objects }: { commitDate?: string; objects?: { temp: string; source: string } } = {},
+) {
   try {
     const { stdout } = await execute(
       'git',
@@ -75,6 +80,11 @@ export async function repoGit(root: string, args: string[], index?: string) {
           GIT_TERMINAL_PROMPT: '0',
           GIT_NO_LAZY_FETCH: '1',
           GIT_NO_REPLACE_OBJECTS: '1',
+          ...(commitDate && { GIT_AUTHOR_DATE: commitDate, GIT_COMMITTER_DATE: commitDate }),
+          ...(objects && {
+            GIT_OBJECT_DIRECTORY: objects.temp,
+            GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects.source),
+          }),
           ...(index && { GIT_INDEX_FILE: index }),
         },
         timeout: 6000,

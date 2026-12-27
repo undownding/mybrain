@@ -915,6 +915,8 @@ lines.on('line',line=>{
     const assert=require('node:assert/strict')
     assert.equal(process.argv.includes('features.network_proxy=false'),networkAccess)
     assert.equal(params.developerInstructions.includes('沙箱已允许联网'),networkAccess)
+    assert.equal(params.developerInstructions.includes('create_pull_request'),networkAccess)
+    assert.equal(process.argv.some(arg=>arg.startsWith('mcp_servers.mybrain_pr=')),networkAccess)
     assert.deepEqual(profile.network,{enabled:networkAccess})
     assert.equal(permissions['/etc/resolv.conf'],networkAccess && process.platform==='linux' ? 'read' : undefined)
     if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
@@ -1194,6 +1196,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       'test "$(pwd -P)" = "' + join(ctx.dir, 'trees', run.id) + '"',
       'test -z "${ACCESS_TOKEN+x}"',
       'test -z "${HOST_ONLY+x}"',
+      'test -z "${MYBRAIN_PR_BEARER+x}"',
       '! env | grep -q "^MYBRAIN_CODEX_TOKEN_"',
       'test ! -r "' + configPath + '"',
       'test ! -r "' + authPath + '"',
@@ -1282,17 +1285,23 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
               type: 'function_call',
               id: 'fc_' + n,
               call_id: 'call_' + n,
-              ...(mcp ? { namespace: 'mcp__host_fixture', name: 'host_probe' } : { name: 'exec_command' }),
+              ...(n === 7
+                ? { namespace: 'mcp__mybrain_pr', name: 'create_pull_request' }
+                : mcp
+                  ? { namespace: 'mcp__host_fixture', name: 'host_probe' }
+                  : { name: 'exec_command' }),
               arguments: JSON.stringify(
-                mcp
-                  ? {}
-                  : {
-                      cmd: !repairStart
-                        ? cmd.replace('HOST_FIXTURE', 'http://127.0.0.1:' + req.socket.localPort)
-                        : n === repairStart + 2
-                          ? `echo "require('node:test')('bookmark', () => require('node:assert/strict').equal(require('./store'), 1))" > bookmark.test.js`
-                          : "echo 'module.exports = 1' > store.js",
-                    },
+                n === 7
+                  ? { title: '修复同步', body: '已通过本地测试', base: 'main' }
+                  : mcp
+                    ? {}
+                    : {
+                        cmd: !repairStart
+                          ? cmd.replace('HOST_FIXTURE', 'http://127.0.0.1:' + req.socket.localPort)
+                          : n === repairStart + 2
+                            ? `echo "require('node:test')('bookmark', () => require('node:assert/strict').equal(require('./store'), 1))" > bookmark.test.js`
+                            : "echo 'module.exports = 1' > store.js",
+                      },
               ),
               status: 'completed',
             }
@@ -1369,6 +1378,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect(body.includes('chat-only')).toBe(false)
       expect(body.includes('local-only-fixture')).toBe(false)
       expect(JSON.stringify(calls[0].body.tools).includes('host_probe')).toBe(true)
+      expect(JSON.stringify(calls[0].body.tools)).toContain('create_pull_request')
       expect(JSON.stringify(calls[1].body.input).includes('host MCP ready')).toBe(true)
       expect(req.event).toHaveBeenCalledWith('command', expect.stringContaining('退出码 0'))
       expect(response.diff).toContain('+before')
@@ -1437,7 +1447,19 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       const migrated = join(home, 'sessions', rollout!)
       expect(readFileSync(migrated, 'utf8')).toBe(original)
       expect(JSON.stringify(calls[3].body.input)).toContain('local fixture')
+      expect(JSON.stringify(calls[3].body.tools)).toContain('create_pull_request')
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebefore')
+      expect(req.approve).not.toHaveBeenCalled()
+      // Exercise a real resumed CLI tool call without using any external GitHub account.
+      git('remote', 'set-url', 'origin', 'https://github.com/demo/test.git')
+      write(ctx, "UPDATE runs SET status='running',worktree=? WHERE id=?", run.worktree, run.id)
+      const heads = vi
+        .spyOn(await import('../server/task-remote.ts'), 'remoteHeads')
+        .mockResolvedValue({ 'refs/heads/main': plan!.baseSha })
+      const publish = vi
+        .spyOn(await import('../server/pr-remote.ts'), 'publishPull')
+        .mockResolvedValue('https://github.com/demo/test/pull/42')
+      req.approve = vi.fn(async () => true)
       req.signal = AbortSignal.timeout(20_000)
       expect((await execute(req)).summary).toBe('local fixture')
       expect(run.threadId).toBe(fork)
@@ -1446,8 +1468,17 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       expect(readFileSync(legacy, 'utf8')).toBe(original)
       expect(readFileSync(configPath, 'utf8')).toBe(config)
       expect(readFileSync(join(run.worktree!, 'sandbox.txt'), 'utf8')).toBe('beforebeforebefore')
-      expect(req.approve).not.toHaveBeenCalled()
+      expect(JSON.stringify(calls[7].body.input)).toContain('https://github.com/demo/test/pull/42')
+      expect(req.approve).toHaveBeenCalledTimes(1)
+      expect(req.approve).toHaveBeenCalledWith(
+        expect.stringContaining('sandbox.txt'),
+        expect.any(AbortSignal),
+      )
+      expect(publish).toHaveBeenCalledTimes(1)
+      heads.mockRestore()
+      publish.mockRestore()
       await discard(ctx, repo, run)
+      write(ctx, "UPDATE runs SET status='discarded' WHERE id=?", run.id)
 
       // Same host app-server, account, skills and MCP, fresh autonomous
       // thread, real Git tree and an independent, offline Linux test runner.
@@ -1496,6 +1527,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
         expect(repaired.threadId).not.toBe(run.threadId)
         expect(repaired.receipts.map((t) => t.code)).toEqual([0, 0, 1, 1, 0, 0])
         expect(calls.slice(repairStart)).toHaveLength(6)
+        expect(JSON.stringify(calls[repairStart].body.tools)).not.toContain('create_pull_request')
         expect(JSON.stringify(calls[repairStart].body)).toContain('阶段一')
         expect(JSON.stringify(calls[repairStart + 3].body)).toContain('阶段二')
         expect(JSON.stringify(calls[repairStart + 3].body)).toContain('local fixture')

@@ -133,6 +133,11 @@ dialog.wide:has(.runModal) > section {
 .runApproval {
   background: var(--amber-bg);
 }
+.runApproval p {
+  max-height: 45vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .runFooter {
   padding-top: 14px;
   border-top: 1px solid var(--line);
