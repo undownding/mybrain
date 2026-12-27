@@ -862,8 +862,9 @@ const send=msg=>console.log(JSON.stringify(msg))
 const turnId='turn'
 const repo=${JSON.stringify(repo.path)}, tree=process.cwd(), scenario=fs.readFileSync(${JSON.stringify(scenario)},'utf8')
 const projectId=scenario==='assigned'?'user-choice':null, pages=[], assignments=[]
+const managedNetwork=process.platform==='linux' && scenario!=='repair'
 const local={environmentId:'local',cwd:tree,runtimeWorkspaceRoots:[tree]}
-let threadId='thread',resumed=false, permissions, authenticated=false,created=false,named=false
+let threadId='thread',resumed=false, permissions, authenticated=false,created=false,named=false,checkedProxy=false
 lines.on('line',line=>{
   const {id,method,result,params}=JSON.parse(line)
   if(['thread/start','thread/fork','thread/resume','turn/start'].includes(method)){
@@ -909,7 +910,17 @@ lines.on('line',line=>{
     if(created!==(params.threadSource==='user'))process.exit(9)
     if(method==='thread/fork' && !params.deferGoalContinuation)process.exit(10)
     threadId=method==='thread/fork'?'forked':params.threadId||'thread'
-    permissions=params.config.permissions[params.permissions].filesystem
+    const profile=params.config.permissions[params.permissions]
+    permissions=profile.filesystem
+    const assert=require('node:assert/strict')
+    assert.equal(process.argv.includes('network_proxy'),managedNetwork)
+    assert.equal(params.developerInstructions.includes('127.0.0.1'),managedNetwork)
+    assert.equal(params.developerInstructions.includes('registry.npmjs.org'),managedNetwork)
+    assert.deepEqual(profile.network,managedNetwork ? {
+      enabled:true,allow_local_binding:true,allow_upstream_proxy:false,
+      domains:{'registry.npmjs.org':'allow'},
+      proxy_url:'http://127.0.0.1:0',socks_url:'http://127.0.0.1:0'
+    } : {enabled:false})
     if (fs.existsSync('new.txt') !== resumed || !params.developerInstructions.includes('任务受阻'))process.exit(2)
     const writableRoots=scenario==='writable-main'?[tree,repo]:scenario==='missing-tree'?[]:[tree]
     send({id,result:{thread:{id:threadId,projectId,cwd:repo,originator:'MyBrain',modelProvider:'openai',
@@ -917,7 +928,12 @@ lines.on('line',line=>{
       cwd:scenario==='wrong-cwd'?tree:repo,runtimeWorkspaceRoots:scenario==='wrong-roots'?[repo]:[tree],
       model:'host-model',modelProvider:params.modelProvider,
       approvalsReviewer:'user',approvalPolicy:'on-request',activePermissionProfile:{id:params.permissions},
-      sandbox:{type:'workspaceWrite',writableRoots,networkAccess:false}}})
+      sandbox:{type:'workspaceWrite',writableRoots,networkAccess:scenario==='wrong-network'?!managedNetwork:managedNetwork}}})
+  }
+  if(method==='experimentalFeature/list'){
+    require('node:assert/strict').deepEqual(params,{threadId,names:['network_proxy']})
+    checkedProxy=true
+    send({id,result:{data:[{name:'network_proxy',enabled:scenario!=='no-proxy'}]}})
   }
   if(method==='thread/name/set'){
     if(!created || params.threadId!==threadId || params.name!=='MyBrain · modify')process.exit(11)
@@ -926,7 +942,7 @@ lines.on('line',line=>{
     else send({id,result:{}})
   }
   if(method==='turn/start'){
-    if(created!==named)process.exit(12)
+    if(created!==named || checkedProxy!==managedNetwork)process.exit(12)
     fs.writeFileSync(${JSON.stringify(join(root, 'launch.json'))}, JSON.stringify({
       home:process.env.HOME, codexHome:process.env.CODEX_HOME, args:process.argv.slice(2), input:params.input, permissions, pages, assignments
     }))
@@ -1039,10 +1055,23 @@ lines.on('line',line=>{
   expect(run.worktree).toBe(tree)
   writeFileSync(scenario, 'busy')
   await expect(execute(req)).rejects.toThrow(/其他 Codex 客户端占用/)
-  for (const mode of ['foreign', 'wrong-cwd', 'wrong-roots', 'missing-tree', 'writable-main']) {
+  for (const mode of [
+    'foreign',
+    'wrong-cwd',
+    'wrong-roots',
+    'missing-tree',
+    'writable-main',
+    'wrong-network',
+  ]) {
     writeFileSync(scenario, mode)
     await expect(execute(req)).rejects.toThrow(/会话|隔离/)
   }
+  if (process.platform === 'linux') {
+    writeFileSync(scenario, 'no-proxy')
+    await expect(execute(req)).rejects.toThrow('未启用任务网络代理')
+  }
+  writeFileSync(scenario, 'repair')
+  await execute({ ...req, repair: true })
   expect(fetch).not.toHaveBeenCalled()
   await expect(discard(ctx, repo, { ...run, worktree: repo.path })).rejects.toThrow(/拒绝/)
   await discard(ctx, repo, run)
@@ -1187,6 +1216,19 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
       'test "$(git show mybrain-compare:tracked.txt)" = compare',
       'test -z "$(git remote)"',
       'node --version',
+      `node --input-type=module -e '
+        import { createServer } from "node:http"
+        import { once } from "node:events"
+        import assert from "node:assert/strict"
+        assert.match(process.env.HTTP_PROXY, /^http:\\/\\/127\\.0\\.0\\.1:/)
+        await assert.rejects(fetch("HOST_FIXTURE"), err => err.cause?.code === "ECONNREFUSED")
+        const server = createServer((req, res) => res.end("ok"))
+        server.listen(0, "127.0.0.1")
+        await once(server, "listening")
+        const res = await fetch("http://127.0.0.1:" + server.address().port)
+        assert.equal(await res.text(), "ok")
+        server.close()
+      '`,
       ...(pnpm ? ['pnpm --version'] : []),
       ...(bun ? ['test "$(readlink -f "$(command -v bun)")" = "' + bun + '"', 'bun --version'] : []),
       ...(rust
@@ -1243,7 +1285,7 @@ if (process.env.MYBRAIN_TEST_CODEX === '1')
                   ? {}
                   : {
                       cmd: !repairStart
-                        ? cmd
+                        ? cmd.replace('HOST_FIXTURE', 'http://127.0.0.1:' + req.socket.localPort)
                         : n === repairStart + 2
                           ? `echo "require('node:test')('bookmark', () => require('node:assert/strict').equal(require('./store'), 1))" > bookmark.test.js`
                           : "echo 'module.exports = 1' > store.js",

@@ -551,7 +551,10 @@ export function RunModal({ id, showDiff, handoff }: { id: string } & Pick<Popup,
                 请用运行 Worker 的系统账号在主机上通过 ChatGPT 登录 Codex。任务使用该 ChatGPT 账号的额度和
                 Codex 的模型配置。
                 <p>会话保存在主机的 Codex 目录中。任务可使用主机上为 Codex 配置的 Skills 和 MCP。</p>
-                <p>任务在独立工作树中执行。沙箱命令默认禁止联网，不会自动合并或推送。</p>
+                <p>
+                  任务在独立工作树中执行，不会自动合并或推送。Linux 沙箱默认允许本地回环测试和访问
+                  registry.npmjs.org，限制其他外网访问。
+                </p>
               </div>
             )}
             {resumable && (!review || editing) && (

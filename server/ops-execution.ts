@@ -76,7 +76,8 @@ function runSnapshot(c: OpContext, id: string) {
   return { r, approval, repo, issue, projectName, files, git }
 }
 const actions = ['confirm', 'continue', 'stop', 'accept', 'discard', 'allow', 'deny'] as const
-const codexNotice = '任务使用本机 Codex 的登录账号、模型、Skills 和 MCP，会话保存在本机 Codex。'
+const codexNotice =
+  '任务使用本机 Codex 的登录账号、模型、Skills 和 MCP，会话保存在本机 Codex。Linux 任务沙箱默认允许本地回环测试和访问 registry.npmjs.org，限制其他外网访问。'
 const verbs = {
   confirm: '启动任务',
   continue: '继续执行',
